@@ -175,10 +175,22 @@ export async function getAliceswMeta(vault: UserSessionVault): Promise<SiteMetaR
   };
 }
 
+const aliceBookNoToIdCache = new Map<string, string>();
+
+function cacheAliceBookNoMapping(bookNo?: string, internalId?: string): void {
+  if (!bookNo || !internalId || bookNo === internalId) return;
+  if (aliceBookNoToIdCache.size >= 1000) {
+    const oldest = aliceBookNoToIdCache.keys().next().value;
+    if (oldest) aliceBookNoToIdCache.delete(oldest);
+  }
+  aliceBookNoToIdCache.set(bookNo, internalId);
+}
+
 interface AliceBookPayload {
   id?: number;
   book_id?: number;
   book_no?: number;
+  book?: AliceBookPayload;
   title?: string;
   book_title?: string;
   author_name?: string;
@@ -212,22 +224,34 @@ function normalizeAliceBook(
   categoryLookup: Map<string, string>
 ): UnifiedBook {
   const origin = getSiteOrigin(vault.alicesw.baseUrl);
-  const internalRaw = item.id || item.book_id;
-  const bookNo = String(item.book_no || internalRaw || '');
+  const src: AliceBookPayload = item.book ? { ...item, ...item.book } : item;
+  // Bookshelf rows carry their own shelf-entry `id`, while the actual book ID lives in `book_id` (or `book.id`)
+  const hasBookshelfFields =
+    Boolean(src.book_id) ||
+    Boolean(src.book_title) ||
+    Boolean(src.book_author) ||
+    Boolean(src.book_cover_url) ||
+    Boolean(src.book_status) ||
+    Boolean(src.last_read_at) ||
+    Boolean(src.added_at);
+  const internalRaw = src.book_id || (!hasBookshelfFields ? src.id : undefined);
+  const bookNo = String(src.book_no || internalRaw || '');
   const internalId = internalRaw ? String(internalRaw) : bookNo;
-  const catId = item.category?.id
-    ? String(item.category.id)
-    : item.category_id
-      ? String(item.category_id)
+  cacheAliceBookNoMapping(bookNo, internalId);
+
+  const catId = src.category?.id
+    ? String(src.category.id)
+    : src.category_id
+      ? String(src.category_id)
       : undefined;
   const catName =
-    item.category?.name ||
-    item.category_name ||
+    src.category?.name ||
+    src.category_name ||
     (catId ? categoryLookup.get(catId) : undefined) ||
     '小说';
 
-  const tags: BookTag[] = Array.isArray(item.tags)
-    ? item.tags
+  const tags: BookTag[] = Array.isArray(src.tags)
+    ? src.tags
         .map((t) => {
           if (typeof t === 'string') return { name: t };
           return {
@@ -239,36 +263,36 @@ function normalizeAliceBook(
         .filter((t) => t.name)
     : [];
 
-  const authorNo = item.author?.user_no || item.author_no;
+  const authorNo = src.author?.user_no || src.author_no;
   const isFinished =
-    item.is_finished !== undefined
-      ? item.is_finished
-      : item.status === 'completed' || item.book_status === 'completed'
+    src.is_finished !== undefined
+      ? src.is_finished
+      : src.status === 'completed' || src.book_status === 'completed'
         ? true
-        : item.status === 'ongoing' || item.book_status === 'ongoing'
+        : src.status === 'ongoing' || src.book_status === 'ongoing'
           ? false
           : undefined;
-  const isOriginal = item.is_original !== undefined ? Boolean(item.is_original) : undefined;
+  const isOriginal = src.is_original !== undefined ? Boolean(src.is_original) : undefined;
 
   return {
     id: `${internalId}:${bookNo}`,
     source: 'alicesw',
     sourceName: '爱丽丝书屋',
-    title: stripHtmlToText(item.title || item.book_title, '未命名作品'),
-    author: stripHtmlToText(item.author?.pen_name || item.author_name || item.book_author, '佚名'),
+    title: stripHtmlToText(src.title || src.book_title, '未命名作品'),
+    author: stripHtmlToText(src.author?.pen_name || src.author_name || src.book_author, '佚名'),
     authorId: authorNo ? String(authorNo) : undefined,
     category: catName,
     categoryId: catId,
     tags,
-    summary: stripHtmlToText(item.synopsis, '暂无简介'),
-    coverUrl: proxyAliceMediaUrl(vault, item.cover_url || item.book_cover_url),
-    wordCount: item.word_count,
-    chapterCount: item.chapter_count,
-    favoriteCount: item.favorite_count,
-    viewCount: item.view_count,
+    summary: stripHtmlToText(src.synopsis, '暂无简介'),
+    coverUrl: proxyAliceMediaUrl(vault, src.cover_url || src.book_cover_url),
+    wordCount: src.word_count,
+    chapterCount: src.chapter_count,
+    favoriteCount: src.favorite_count,
+    viewCount: src.view_count,
     isFinished,
     isOriginal,
-    updatedAt: item.last_chapter_at || item.last_read_at || item.updated_at || item.added_at,
+    updatedAt: src.last_chapter_at || src.last_read_at || src.updated_at || src.added_at,
     sourcePath: `/books/${bookNo}`,
     externalUrl: `${origin}/books/${bookNo}`,
     extraMeta: {
@@ -1007,14 +1031,34 @@ export async function getAliceswAccountData(vault: UserSessionVault): Promise<{
     };
   }
 
-  const collections: UnifiedBook[] = [];
+  let collections: UnifiedBook[] = [];
   if (shelfRes && shelfRes.status === 200) {
     try {
       const sj = JSON.parse(shelfRes.text);
       const rawItems: AliceBookPayload[] = sj?.data?.items || sj?.data?.books || (Array.isArray(sj?.data) ? sj.data : []);
-      for (const b of rawItems) {
-        collections.push(normalizeAliceBook(vault, b, categoryLookup));
-      }
+      collections = await Promise.all(
+        rawItems.map(async (b) => {
+          const normalized = normalizeAliceBook(vault, b, categoryLookup);
+          const bookNo = normalized.extraMeta?.bookNo ? String(normalized.extraMeta.bookNo) : '';
+          const internalId = normalized.extraMeta?.internalId
+            ? String(normalized.extraMeta.internalId)
+            : '';
+          if (bookNo && (!internalId || internalId === bookNo)) {
+            const resolved = await resolveAliceInternalId(vault, bookNo).catch(() => null);
+            if (resolved?.internalId && resolved.internalId !== bookNo) {
+              return {
+                ...normalized,
+                id: `${resolved.internalId}:${resolved.bookNo}`,
+                extraMeta: {
+                  internalId: resolved.internalId,
+                  bookNo: resolved.bookNo,
+                },
+              };
+            }
+          }
+          return normalized;
+        })
+      );
     } catch {
       // ignore
     }
@@ -1053,27 +1097,102 @@ export async function getAliceswAccountData(vault: UserSessionVault): Promise<{
   };
 }
 
-async function resolveAliceInternalId(vault: UserSessionVault, rawId: string): Promise<{ internalId: string; bookNo: string }> {
-  if (rawId.includes(':')) {
-    const [internalId, bookNo] = rawId.split(':');
-    return { internalId, bookNo: bookNo || internalId };
+async function resolveAliceIdFromBookPage(
+  vault: UserSessionVault,
+  bookNo: string
+): Promise<string | null> {
+  const cached = aliceBookNoToIdCache.get(bookNo);
+  if (cached) return cached;
+
+  try {
+    const pageRes = await fetchFromSite(vault, 'alicesw', `/books/${encodeURIComponent(bookNo)}`);
+    if (pageRes.isChallenge || pageRes.status !== 200 || !pageRes.text) {
+      return null;
+    }
+    // Next.js RSC payloads escape quotes inside `self.__next_f.push([1,"...\"bookId\":33165..."])`
+    const normalized = pageRes.text.replace(/\\"/g, '"');
+    const escaped = bookNo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const patterns = [
+      /"bookId"\s*:\s*(\d+)/,
+      new RegExp(`"book_no"\\s*:\\s*${escaped}[^}]*"id"\\s*:\\s*(\\d+)`),
+      new RegExp(`"id"\\s*:\\s*(\\d+)[^}]*"book_no"\\s*:\\s*${escaped}`),
+      /"book_id"\s*:\s*(\d+)/,
+    ];
+    for (const pat of patterns) {
+      const m = normalized.match(pat);
+      if (m?.[1]) {
+        cacheAliceBookNoMapping(bookNo, m[1]);
+        return m[1];
+      }
+    }
+  } catch {
+    // ignore
   }
+  return null;
+}
+
+export async function resolveAliceInternalId(
+  vault: UserSessionVault,
+  rawId: string
+): Promise<{ internalId: string; bookNo: string }> {
+  if (rawId.includes(':')) {
+    const [candidateId, rawBookNo] = rawId.split(':');
+    const bookNo = rawBookNo || candidateId;
+    const cached = aliceBookNoToIdCache.get(bookNo);
+    if (cached) {
+      return { internalId: cached, bookNo };
+    }
+    if (candidateId && candidateId !== bookNo) {
+      try {
+        const direct = await fetchFromSite(
+          vault,
+          'alicesw',
+          `/api/v1/books/${encodeURIComponent(candidateId)}`
+        );
+        if (direct.status === 200) {
+          const j = JSON.parse(direct.text);
+          if (
+            j?.data?.id &&
+            (!j.data.book_no || String(j.data.book_no) === bookNo)
+          ) {
+            const resolvedId = String(j.data.id);
+            const resolvedNo = String(j.data.book_no || bookNo);
+            cacheAliceBookNoMapping(resolvedNo, resolvedId);
+            return { internalId: resolvedId, bookNo: resolvedNo };
+          }
+        }
+      } catch {
+        // candidateId was a bookshelf-record ID or mismatched; fall through to resolve via bookNo
+      }
+    }
+    const pageId = await resolveAliceIdFromBookPage(vault, bookNo);
+    if (pageId) {
+      return { internalId: pageId, bookNo };
+    }
+    return { internalId: candidateId || bookNo, bookNo };
+  }
+
+  const cached = aliceBookNoToIdCache.get(rawId);
+  if (cached) {
+    return { internalId: cached, bookNo: rawId };
+  }
+
   try {
     const direct = await fetchFromSite(vault, 'alicesw', `/api/v1/books/${encodeURIComponent(rawId)}`);
     if (direct.status === 200) {
       const j = JSON.parse(direct.text);
       if (j?.data?.id) {
-        return { internalId: String(j.data.id), bookNo: String(j.data.book_no || rawId) };
+        const resolvedId = String(j.data.id);
+        const resolvedNo = String(j.data.book_no || rawId);
+        cacheAliceBookNoMapping(resolvedNo, resolvedId);
+        return { internalId: resolvedId, bookNo: resolvedNo };
       }
     }
   } catch {
     // fallback
   }
-  const pageRes = await fetchFromSite(vault, 'alicesw', `/books/${encodeURIComponent(rawId)}`);
-  const escaped = rawId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const idRegex = new RegExp(`"book_no":\\s*${escaped}[^}]*"id":\\s*(\\d+)|"id":\\s*(\\d+)[^}]*"book_no":\\s*${escaped}`);
-  const match = pageRes.text.match(idRegex);
-  const foundId = match?.[1] || match?.[2];
+
+  const foundId = await resolveAliceIdFromBookPage(vault, rawId);
   if (foundId) {
     return { internalId: foundId, bookNo: rawId };
   }
@@ -1160,26 +1279,64 @@ export async function getAliceswBookDetail(
   vault: UserSessionVault,
   rawId: string
 ): Promise<UnifiedBookDetail> {
-  const { internalId, bookNo } = await resolveAliceInternalId(vault, rawId);
+  let { internalId, bookNo } = await resolveAliceInternalId(vault, rawId);
   const categories = await getCategoriesMap(vault);
   const categoryLookup = new Map(categories.map((c) => [c.id, c.name]));
 
   const hasAuth = Boolean(vault.alicesw.bearerToken || Object.keys(vault.alicesw.cookies).length > 0);
-  const [bookRes, chaptersRes, commentResult, stateRes] = await Promise.all([
-    fetchFromSite(vault, 'alicesw', `/api/v1/books/${encodeURIComponent(internalId)}`),
-    fetchFromSite(vault, 'alicesw', `/api/v1/books/${encodeURIComponent(internalId)}/chapters`),
-    fetchAliceCommentsInternal(vault, internalId, 1, 20),
-    hasAuth
-      ? fetchFromSite(vault, 'alicesw', `/api/v1/books/${encodeURIComponent(internalId)}/state`).catch(() => null)
-      : Promise.resolve(null),
-  ]);
+  const fetchDetailBundle = async (targetId: string) =>
+    Promise.all([
+      fetchFromSite(vault, 'alicesw', `/api/v1/books/${encodeURIComponent(targetId)}`),
+      fetchFromSite(vault, 'alicesw', `/api/v1/books/${encodeURIComponent(targetId)}/chapters`),
+      fetchAliceCommentsInternal(vault, targetId, 1, 20),
+      hasAuth
+        ? fetchFromSite(vault, 'alicesw', `/api/v1/books/${encodeURIComponent(targetId)}/state`).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+  let [bookRes, chaptersRes, commentResult, stateRes] = await fetchDetailBundle(internalId);
 
   if (bookRes.isChallenge) {
     throw new Error('爱丽丝书屋触发人机验证，请稍后或导入 Cookie');
   }
 
-  const bookJson = JSON.parse(bookRes.text);
-  const bData: AliceBookPayload = bookJson?.data || {};
+  let bookJson: { data?: AliceBookPayload } = {};
+  if (bookRes.status === 200) {
+    try {
+      bookJson = JSON.parse(bookRes.text);
+    } catch {
+      bookJson = {};
+    }
+  }
+
+  const mismatchOrMissing =
+    bookRes.status !== 200 ||
+    !bookJson?.data?.id ||
+    (bookNo && bookNo !== internalId && bookJson.data.book_no && String(bookJson.data.book_no) !== bookNo);
+
+  if (mismatchOrMissing && bookNo) {
+    const recoveredId = await resolveAliceIdFromBookPage(vault, bookNo);
+    if (recoveredId && recoveredId !== internalId) {
+      internalId = recoveredId;
+      [bookRes, chaptersRes, commentResult, stateRes] = await fetchDetailBundle(internalId);
+      if (bookRes.isChallenge) {
+        throw new Error('爱丽丝书屋触发人机验证，请稍后或导入 Cookie');
+      }
+      if (bookRes.status === 200) {
+        try {
+          bookJson = JSON.parse(bookRes.text);
+        } catch {
+          bookJson = {};
+        }
+      }
+    }
+  }
+
+  if (bookRes.status !== 200 || !bookJson?.data?.id) {
+    throw new Error('爱丽丝书屋未找到该作品详情，请刷新书架同步或在原站查看');
+  }
+
+  const bData: AliceBookPayload = bookJson.data;
   const book = normalizeAliceBook(
     vault,
     { ...bData, id: Number(internalId) || bData.id, book_no: Number(bookNo) || bData.book_no },

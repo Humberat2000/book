@@ -31,9 +31,21 @@ export const CHROMASO_BOARDS = [
 
 export const CHROMASO_SORT_OPTIONS = [
   { id: 'sort', label: '回复时间（优化）' },
-  { id: 'last', label: '回复时间（传统）' },
-  { id: 'new', label: '最新发布' },
+  { id: 'latest', label: '最近更新' },
+  { id: 'newest', label: '最新上架' },
+  { id: 'favorites', label: '最多收藏' },
+  { id: 'words', label: '字数最多' },
 ];
+
+export type ChromasoSortMode = 'sort' | 'latest' | 'newest' | 'favorites' | 'words';
+
+function normalizeChromasoSort(raw?: string): ChromasoSortMode {
+  if (raw === 'latest' || raw === 'last') return 'latest';
+  if (raw === 'newest' || raw === 'new' || raw === 'first' || raw === 'origin') return 'newest';
+  if (raw === 'favorites') return 'favorites';
+  if (raw === 'words') return 'words';
+  return 'sort';
+}
 
 let cachedAllTags: { data: BookTag[]; fetchedAt: number } | null = null;
 
@@ -41,6 +53,8 @@ interface ChromasoSearchSession {
   searchPath: string | null;
   totalCount?: number;
   tagLabel?: string;
+  queryExpr?: string;
+  itemsSnapshot?: UnifiedBook[];
   expiresAt: number;
 }
 
@@ -48,14 +62,36 @@ const SEARCH_SESSION_TTL_MS = 15 * 60 * 1000;
 const tagSearchSessionCache = new Map<string, ChromasoSearchSession>();
 const textSearchSessionCache = new Map<string, ChromasoSearchSession>();
 
+interface ThreadTimestampEntry {
+  publishedAtMs: number;
+  lastUpdateMs: number;
+  publishedAtText?: string;
+  lastUpdateText?: string;
+}
+
+const MAX_TIMESTAMP_CACHE = 8000;
+const threadTimestampCache = new Map<string, ThreadTimestampEntry>();
+
+function setBoundedTimestampCache(threadId: string, entry: ThreadTimestampEntry): void {
+  if (threadTimestampCache.size >= MAX_TIMESTAMP_CACHE) {
+    const oldestKey = threadTimestampCache.keys().next().value;
+    if (oldestKey) threadTimestampCache.delete(oldestKey);
+  }
+  threadTimestampCache.set(threadId, entry);
+}
+
 interface ThreadWordCountEntry {
   opWordCount: number;
+  opLoveCount: number;
+  opTotalVotes: number;
+  totalPages: number;
+  multiPageMeasured?: boolean;
   summarySnippet?: string;
   expiresAt: number;
 }
 
 const THREAD_WORDCOUNT_TTL_MS = 30 * 60 * 1000;
-const MAX_WORDCOUNT_CACHE = 2000;
+const MAX_WORDCOUNT_CACHE = 3000;
 const threadWordCountCache = new Map<string, ThreadWordCountEntry>();
 
 function setBoundedWordCountCache(key: string, val: ThreadWordCountEntry): void {
@@ -64,6 +100,27 @@ function setBoundedWordCountCache(key: string, val: ThreadWordCountEntry): void 
     if (oldestKey) threadWordCountCache.delete(oldestKey);
   }
   threadWordCountCache.set(key, val);
+}
+
+interface ChromasoPooledCatalog {
+  items: UnifiedBook[];
+  upstreamTotal?: number;
+  partialCap: boolean;
+  partialCapReason?: string;
+  expiresAt: number;
+}
+
+const POOL_CACHE_TTL_MS = 15 * 60 * 1000;
+const MAX_POOL_CACHE = 50;
+const chromasoPoolCache = new Map<string, ChromasoPooledCatalog>();
+const inFlightPoolBuilds = new Map<string, Promise<ChromasoPooledCatalog>>();
+
+function setBoundedPoolCache(key: string, val: ChromasoPooledCatalog): void {
+  if (chromasoPoolCache.size >= MAX_POOL_CACHE) {
+    const oldestKey = chromasoPoolCache.keys().next().value;
+    if (oldestKey) chromasoPoolCache.delete(oldestKey);
+  }
+  chromasoPoolCache.set(key, val);
 }
 
 interface ParsedThreadPost {
@@ -130,6 +187,30 @@ function setBoundedSessionCache(
   cache.set(key, val);
 }
 
+const chromasoQuerySlotMap = new Map<string, Promise<void>>();
+let lastChromasoQueryAt = 0;
+
+async function scheduleChromasoQueryRequest<T>(origin: string, task: () => Promise<T>): Promise<T> {
+  const prev = chromasoQuerySlotMap.get(origin) || Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((res) => {
+    release = res;
+  });
+  chromasoQuerySlotMap.set(origin, prev.then(() => next));
+  await prev;
+  try {
+    const now = Date.now();
+    const waitMs = Math.max(0, 350 - (now - lastChromasoQueryAt));
+    if (waitMs > 0) {
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+    lastChromasoQueryAt = Date.now();
+    return await task();
+  } finally {
+    release();
+  }
+}
+
 async function followChromasoQuery(
   vault: UserSessionVault,
   queryPath: string
@@ -137,10 +218,28 @@ async function followChromasoQuery(
   searchPath: string | null;
   firstPageHtml: string;
   challenge: boolean;
+  error?: boolean;
 }> {
-  const initRes = await fetchFromSite(vault, 'chromaso', queryPath);
+  const origin = getSiteOrigin(vault.chromaso.baseUrl);
+  let initRes = await scheduleChromasoQueryRequest(origin, () =>
+    fetchFromSite(vault, 'chromaso', queryPath)
+  );
+  for (let retry = 0; retry < 2; retry++) {
+    if (initRes.isChallenge) {
+      return { searchPath: null, firstPageHtml: '', challenge: true };
+    }
+    if (initRes.status < 400) break;
+    await new Promise((r) => setTimeout(r, 900 * (retry + 1)));
+    initRes = await scheduleChromasoQueryRequest(origin, () =>
+      fetchFromSite(vault, 'chromaso', queryPath)
+    );
+  }
+
   if (initRes.isChallenge) {
     return { searchPath: null, firstPageHtml: '', challenge: true };
+  }
+  if (initRes.status >= 400) {
+    return { searchPath: null, firstPageHtml: '', challenge: false, error: true };
   }
 
   let searchPath: string | null = null;
@@ -160,29 +259,34 @@ async function followChromasoQuery(
   }
 
   if (!searchPath) {
-    return { searchPath: null, firstPageHtml: initRes.text, challenge: false };
+    const validDirect = isChromasoSearchPageValid(initRes.status, initRes.text);
+    return {
+      searchPath: null,
+      firstPageHtml: initRes.text,
+      challenge: false,
+      error: !validDirect,
+    };
   }
 
   let finalHtml = initRes.text;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    await new Promise((r) => setTimeout(r, attempt === 0 ? 650 : 750));
+  let ready = isChromasoSearchPageValid(initRes.status, finalHtml);
+  for (let attempt = 0; attempt < 6 && !ready; attempt++) {
+    await new Promise((r) => setTimeout(r, attempt === 0 ? 700 : 800));
     const nextRes = await fetchFromSite(vault, 'chromaso', searchPath);
     if (nextRes.isChallenge) {
       return { searchPath, firstPageHtml: '', challenge: true };
     }
+    if (nextRes.status >= 400) {
+      continue;
+    }
     finalHtml = nextRes.text;
-    if (
-      finalHtml.includes('/thread/') ||
-      finalHtml.includes('/post/t') ||
-      finalHtml.includes('pagination') ||
-      finalHtml.includes('沒有找到') ||
-      finalHtml.includes('没有找到')
-    ) {
+    if (isChromasoSearchPageValid(nextRes.status, finalHtml)) {
+      ready = true;
       break;
     }
   }
 
-  return { searchPath, firstPageHtml: finalHtml, challenge: false };
+  return { searchPath, firstPageHtml: finalHtml, challenge: false, error: !ready };
 }
 
 function isChromasoSearchPageValid(status: number, text: string): boolean {
@@ -221,23 +325,32 @@ function buildChromasoSearchQuery(rawQuery: string, boardLabel?: string): string
   return expr;
 }
 
+function wrapQueryExpr(expr: string): string {
+  const t = expr.trim();
+  if (/\bOR\b|\|\||∨/i.test(t) && !(t.startsWith('(') && t.endsWith(')'))) {
+    return `(${t})`;
+  }
+  return t;
+}
+
 async function fetchChromasoCombinedQueryPage(
   vault: UserSessionVault,
   opts: {
     queryExpr: string;
     label: string;
     page: number;
-    sortQuery: string;
+    upstreamQuerySort: 'reply' | 'origin';
   }
 ): Promise<{
   text: string;
   isChallenge: boolean;
   labelFromPage: string;
+  searchPath: string | null;
   emptyOverflowPage?: boolean;
 }> {
-  const { queryExpr, label, page, sortQuery } = opts;
+  const { queryExpr, label, page, upstreamQuerySort } = opts;
   const origin = getSiteOrigin(vault.chromaso.baseUrl);
-  const cacheKey = `${origin}:combo:${queryExpr}`;
+  const cacheKey = `${origin}:combo:${upstreamQuerySort}:${queryExpr}`;
   const offset = (page - 1) * 30;
 
   const cached = textSearchSessionCache.get(cacheKey);
@@ -245,23 +358,23 @@ async function fetchChromasoCombinedQueryPage(
     const res = await fetchFromSite(
       vault,
       'chromaso',
-      `${cached.searchPath}${offset > 0 ? `/+${offset}` : ''}${sortQuery}`
+      `${cached.searchPath}${offset > 0 ? `/+${offset}` : ''}`
     );
     if (res.isChallenge) {
-      return { text: '', isChallenge: true, labelFromPage: label };
+      return { text: '', isChallenge: true, labelFromPage: label, searchPath: cached.searchPath };
     }
     if (isChromasoSearchPageValid(res.status, res.text)) {
-      return { text: res.text, isChallenge: false, labelFromPage: label };
+      return { text: res.text, isChallenge: false, labelFromPage: label, searchPath: cached.searchPath };
     }
     textSearchSessionCache.delete(cacheKey);
   }
 
   const qOutcome = await followChromasoQuery(
     vault,
-    `/query?type=thread&query=${encodeURIComponent(queryExpr)}`
+    `/query?type=thread&query=${encodeURIComponent(queryExpr)}&sort=${upstreamQuerySort}`
   );
   if (qOutcome.challenge) {
-    return { text: '', isChallenge: true, labelFromPage: label };
+    return { text: '', isChallenge: true, labelFromPage: label, searchPath: null };
   }
 
   if (qOutcome.searchPath) {
@@ -270,29 +383,42 @@ async function fetchChromasoCombinedQueryPage(
       tagLabel: label,
       expiresAt: Date.now() + SEARCH_SESSION_TTL_MS,
     });
-    if (page === 1 && !sortQuery && isChromasoSearchPageValid(200, qOutcome.firstPageHtml)) {
-      return { text: qOutcome.firstPageHtml, isChallenge: false, labelFromPage: label };
+    if (page === 1 && isChromasoSearchPageValid(200, qOutcome.firstPageHtml)) {
+      return {
+        text: qOutcome.firstPageHtml,
+        isChallenge: false,
+        labelFromPage: label,
+        searchPath: qOutcome.searchPath,
+      };
     }
     const pagedRes = await fetchFromSite(
       vault,
       'chromaso',
-      `${qOutcome.searchPath}${offset > 0 ? `/+${offset}` : ''}${sortQuery}`
+      `${qOutcome.searchPath}${offset > 0 ? `/+${offset}` : ''}`
     );
     return {
       text: pagedRes.text,
       isChallenge: pagedRes.isChallenge,
       labelFromPage: label,
+      searchPath: qOutcome.searchPath,
     };
   }
 
   if (page > 1) {
-    return { text: '', isChallenge: false, labelFromPage: label, emptyOverflowPage: true };
+    return {
+      text: '',
+      isChallenge: false,
+      labelFromPage: label,
+      searchPath: null,
+      emptyOverflowPage: true,
+    };
   }
 
   return {
     text: qOutcome.firstPageHtml,
     isChallenge: false,
     labelFromPage: label,
+    searchPath: null,
   };
 }
 
@@ -302,18 +428,21 @@ async function fetchChromasoTagPage(
     tagId?: string;
     tagName?: string;
     page: number;
-    sortQuery: string;
+    upstreamQuerySort: 'reply' | 'origin';
   }
 ): Promise<{
   text: string;
   isChallenge: boolean;
   labelFromPage: string;
   totalCount?: number;
+  searchPath: string | null;
+  queryExpr?: string;
+  smallTagItems?: UnifiedBook[];
   emptyOverflowPage?: boolean;
 }> {
-  const { tagId, tagName, page, sortQuery } = opts;
+  const { tagId, tagName, page, upstreamQuerySort } = opts;
   const origin = getSiteOrigin(vault.chromaso.baseUrl);
-  const cacheKey = `${origin}:${tagId || `kw:${tagName || ''}`}`;
+  const cacheKey = `${origin}:${upstreamQuerySort}:${tagId || `kw:${tagName || ''}`}`;
   const offset = (page - 1) * 30;
   const fallbackLabel = tagId
     ? tagName
@@ -327,33 +456,31 @@ async function fetchChromasoTagPage(
   if (cached && cached.expiresAt > Date.now()) {
     const label = cached.tagLabel || fallbackLabel;
     if (cached.searchPath === null) {
+      if (cached.itemsSnapshot) {
+        return {
+          text: '',
+          isChallenge: false,
+          labelFromPage: label,
+          totalCount: cached.totalCount,
+          searchPath: null,
+          smallTagItems: cached.itemsSnapshot,
+        };
+      }
       if (page > 1) {
         return {
           text: '',
           isChallenge: false,
           labelFromPage: label,
           totalCount: cached.totalCount,
+          searchPath: null,
           emptyOverflowPage: true,
         };
       }
-      if (tagId) {
-        const res = await fetchFromSite(
-          vault,
-          'chromaso',
-          `/tag/${encodeURIComponent(tagId)}${sortQuery}`
-        );
-        return {
-          text: res.text,
-          isChallenge: res.isChallenge,
-          labelFromPage: label,
-          totalCount: cached.totalCount,
-        };
-      }
     } else {
-      const targetPath = `${cached.searchPath}${offset > 0 ? `/+${offset}` : ''}${sortQuery}`;
+      const targetPath = `${cached.searchPath}${offset > 0 ? `/+${offset}` : ''}`;
       const res = await fetchFromSite(vault, 'chromaso', targetPath);
       if (res.isChallenge) {
-        return { text: '', isChallenge: true, labelFromPage: label };
+        return { text: '', isChallenge: true, labelFromPage: label, searchPath: cached.searchPath };
       }
       if (isChromasoSearchPageValid(res.status, res.text)) {
         return {
@@ -361,6 +488,8 @@ async function fetchChromasoTagPage(
           isChallenge: false,
           labelFromPage: label,
           totalCount: cached.totalCount,
+          searchPath: cached.searchPath,
+          queryExpr: cached.queryExpr || (tagName ? `#${tagName}` : undefined),
         };
       }
       // Search ID expired upstream; evict cache and re-resolve once
@@ -369,13 +498,9 @@ async function fetchChromasoTagPage(
   }
 
   if (tagId) {
-    const tagRes = await fetchFromSite(
-      vault,
-      'chromaso',
-      `/tag/${encodeURIComponent(tagId)}${page === 1 && sortQuery ? sortQuery : ''}`
-    );
+    const tagRes = await fetchFromSite(vault, 'chromaso', `/tag/${encodeURIComponent(tagId)}`);
     if (tagRes.isChallenge) {
-      return { text: '', isChallenge: true, labelFromPage: fallbackLabel };
+      return { text: '', isChallenge: true, labelFromPage: fallbackLabel, searchPath: null };
     }
 
     const $ = cheerio.load(tagRes.text);
@@ -392,107 +517,122 @@ async function fetchChromasoTagPage(
       const linkText = allQueryLink.text().trim();
       const countMatch = linkText.match(/[（(](\d+)[）)]/);
       const totalCount = countMatch ? parseInt(countMatch[1], 10) : undefined;
+      let extractedExpr: string | undefined;
+      try {
+        const u = new URL(queryHref, 'https://mirror.chromaso.net');
+        extractedExpr = u.searchParams.get('query') || undefined;
+      } catch {
+        // ignore
+      }
+      const sortSuffix = `&sort=${upstreamQuerySort}`;
+      const queryUrlWithSort = queryHref.includes('sort=')
+        ? queryHref.replace(/sort=[^&]+/, `sort=${upstreamQuerySort}`)
+        : `${queryHref}${sortSuffix}`;
 
-      const qOutcome = await followChromasoQuery(vault, queryHref);
+      const qOutcome = await followChromasoQuery(vault, queryUrlWithSort);
       if (qOutcome.challenge) {
-        return { text: '', isChallenge: true, labelFromPage };
+        return { text: '', isChallenge: true, labelFromPage, searchPath: null };
       }
       if (qOutcome.searchPath) {
         setBoundedSessionCache(tagSearchSessionCache, cacheKey, {
           searchPath: qOutcome.searchPath,
           totalCount,
           tagLabel: labelFromPage,
+          queryExpr: extractedExpr,
           expiresAt: Date.now() + SEARCH_SESSION_TTL_MS,
         });
 
-        if (page === 1 && !sortQuery && isChromasoSearchPageValid(200, qOutcome.firstPageHtml)) {
+        if (page === 1 && isChromasoSearchPageValid(200, qOutcome.firstPageHtml)) {
           return {
             text: qOutcome.firstPageHtml,
             isChallenge: false,
             labelFromPage,
             totalCount,
+            searchPath: qOutcome.searchPath,
+            queryExpr: extractedExpr,
           };
         }
 
-        const pagedPath = `${qOutcome.searchPath}${offset > 0 ? `/+${offset}` : ''}${sortQuery}`;
+        const pagedPath = `${qOutcome.searchPath}${offset > 0 ? `/+${offset}` : ''}`;
         const pagedRes = await fetchFromSite(vault, 'chromaso', pagedPath);
         return {
           text: pagedRes.text,
           isChallenge: pagedRes.isChallenge,
           labelFromPage,
           totalCount,
+          searchPath: qOutcome.searchPath,
+          queryExpr: extractedExpr,
         };
       }
     }
 
-    // Tag genuinely has <= 100 threads (single page)
+    // Tag genuinely has <= 100 threads on `/tag/:id`
     const parsedPage1 = parseThreadList(vault, tagRes.text, labelFromPage);
     setBoundedSessionCache(tagSearchSessionCache, cacheKey, {
       searchPath: null,
       totalCount: parsedPage1.items.length,
       tagLabel: labelFromPage,
+      itemsSnapshot: parsedPage1.items,
       expiresAt: Date.now() + SEARCH_SESSION_TTL_MS,
     });
-
-    if (page > 1) {
-      return {
-        text: '',
-        isChallenge: false,
-        labelFromPage,
-        totalCount: parsedPage1.items.length,
-        emptyOverflowPage: true,
-      };
-    }
 
     return {
       text: tagRes.text,
       isChallenge: false,
       labelFromPage,
       totalCount: parsedPage1.items.length,
+      searchPath: null,
+      smallTagItems: parsedPage1.items,
     };
   }
 
   // Fallback when tagName is NOT an official curated tag in /tags:
-  // Chromaso `/query?query=#词` returns HTTP 400 for non-official tags, so execute full-text Simp/Trad OR search instead.
   if (tagName) {
     const effectiveQuery = buildChromasoSearchQuery(tagName);
-    const queryPath = `/query?type=thread&query=${encodeURIComponent(effectiveQuery)}`;
+    const queryPath = `/query?type=thread&query=${encodeURIComponent(effectiveQuery)}&sort=${upstreamQuerySort}`;
     const qOutcome = await followChromasoQuery(vault, queryPath);
     if (qOutcome.challenge) {
-      return { text: '', isChallenge: true, labelFromPage: fallbackLabel };
+      return { text: '', isChallenge: true, labelFromPage: fallbackLabel, searchPath: null };
     }
     if (qOutcome.searchPath) {
       setBoundedSessionCache(tagSearchSessionCache, cacheKey, {
         searchPath: qOutcome.searchPath,
         tagLabel: fallbackLabel,
+        queryExpr: effectiveQuery,
         expiresAt: Date.now() + SEARCH_SESSION_TTL_MS,
       });
-      if (page === 1 && !sortQuery && isChromasoSearchPageValid(200, qOutcome.firstPageHtml)) {
+      if (page === 1 && isChromasoSearchPageValid(200, qOutcome.firstPageHtml)) {
         return {
           text: qOutcome.firstPageHtml,
           isChallenge: false,
           labelFromPage: fallbackLabel,
+          searchPath: qOutcome.searchPath,
+          queryExpr: effectiveQuery,
         };
       }
       const pagedRes = await fetchFromSite(
         vault,
         'chromaso',
-        `${qOutcome.searchPath}${offset > 0 ? `/+${offset}` : ''}${sortQuery}`
+        `${qOutcome.searchPath}${offset > 0 ? `/+${offset}` : ''}`
       );
       return {
         text: pagedRes.text,
         isChallenge: pagedRes.isChallenge,
         labelFromPage: fallbackLabel,
+        searchPath: qOutcome.searchPath,
+        queryExpr: effectiveQuery,
       };
     }
     return {
       text: qOutcome.firstPageHtml,
       isChallenge: false,
       labelFromPage: fallbackLabel,
+      searchPath: null,
+      queryExpr: effectiveQuery,
     };
   }
 
-  return { text: '', isChallenge: false, labelFromPage: fallbackLabel };
+  return { text: '', isChallenge: false, labelFromPage: fallbackLabel, searchPath: null };
 }
 
 function rewriteChromasoProxyAssets(html: string): string {
@@ -615,6 +755,17 @@ function isValidChromasoTitleAnchor($: cheerio.CheerioAPI, el: cheerio.Cheerio<a
   return title;
 }
 
+function parseChromasoDatetimeAttr(raw?: string): number {
+  if (!raw) return 0;
+  const trimmed = raw.trim();
+  if (!trimmed) return 0;
+  const iso = trimmed.includes('T') ? trimmed : `${trimmed.replace(' ', 'T')}:00+08:00`;
+  const parsed = Date.parse(iso);
+  if (!Number.isNaN(parsed)) return parsed;
+  const fallback = Date.parse(trimmed);
+  return Number.isNaN(fallback) ? 0 : fallback;
+}
+
 function parseThreadList(
   vault: UserSessionVault,
   html: string,
@@ -719,12 +870,31 @@ function parseThreadList(
       authorHref.match(/\/(?:author|user)\/(\d+)/)?.[1] ||
       (!extractedAuthor ? fallbackAuthor?.id : undefined);
 
-    // Clean relative timestamp from `<time>` tags only
-    const updatedAt =
-      mainRow.find('time').first().text().replace(/\s+/g, ' ').trim() ||
-      subRow.find('.mm-ttm-lp time').first().text().replace(/\s+/g, ' ').trim() ||
-      subRow.find('.mm-ttm-fp time').first().text().replace(/\s+/g, ' ').trim() ||
-      '';
+    // Separate original publish time (fp) vs latest reply/update time (lp)
+    const lpTimeEl =
+      mainRow.find('time').first().length > 0
+        ? mainRow.find('time').first()
+        : subRow.find('.mm-ttm-lp time').first();
+    const fpTimeEl = subRow.find('.mm-ttm-fp time').first();
+
+    const lastUpdateText = lpTimeEl.text().replace(/\s+/g, ' ').trim();
+    const publishedAtText = fpTimeEl.text().replace(/\s+/g, ' ').trim();
+    const publishedAtMs =
+      parseChromasoDatetimeAttr(fpTimeEl.attr('datetime')) || Number(threadId) || 0;
+    const lastUpdateMs =
+      parseChromasoDatetimeAttr(lpTimeEl.attr('datetime')) || publishedAtMs;
+
+    setBoundedTimestampCache(threadId, {
+      publishedAtMs,
+      lastUpdateMs,
+      publishedAtText: publishedAtText || undefined,
+      lastUpdateText: lastUpdateText || undefined,
+    });
+
+    const updatedAt = lastUpdateText || publishedAtText || '';
+
+    const cachedMetrics = threadWordCountCache.get(`${origin}:${threadId}`);
+    const hasFreshMetrics = Boolean(cachedMetrics && cachedMetrics.expiresAt > Date.now());
 
     items.push({
       id: threadId,
@@ -736,9 +906,13 @@ function parseThreadList(
       category,
       tags,
       summary:
-        tags.length > 0
-          ? `标签：${tags.slice(0, 6).map((t) => `#${t.name}`).join(' · ')}`
-          : 'M系镜像社区连载与交流帖',
+        hasFreshMetrics && cachedMetrics?.summarySnippet
+          ? cachedMetrics.summarySnippet
+          : tags.length > 0
+            ? `标签：${tags.slice(0, 6).map((t) => `#${t.name}`).join(' · ')}`
+            : 'M系镜像社区连载与交流帖',
+      wordCount: hasFreshMetrics ? cachedMetrics?.opWordCount : undefined,
+      favoriteCount: hasFreshMetrics ? cachedMetrics?.opLoveCount : undefined,
       replyCount,
       updatedAt: updatedAt || undefined,
       sourcePath: `/thread/${threadId}`,
@@ -850,12 +1024,17 @@ export interface ChromasoBrowseFilters {
 
 async function measureThreadOpWordCount(
   vault: UserSessionVault,
-  threadId: string
+  threadId: string,
+  opts?: { accurateMultiPage?: boolean }
 ): Promise<ThreadWordCountEntry | null> {
   const origin = getSiteOrigin(vault.chromaso.baseUrl);
   const cacheKey = `${origin}:${threadId}`;
   const cached = threadWordCountCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
+  if (
+    cached &&
+    cached.expiresAt > Date.now() &&
+    (!opts?.accurateMultiPage || cached.multiPageMeasured || cached.totalPages <= 1)
+  ) {
     return cached;
   }
 
@@ -870,10 +1049,26 @@ async function measureThreadOpWordCount(
       return null;
     }
 
+    const $ = cheerio.load(res.text);
+    const opVoteBar = $('.mm-post').first().find('.mm-vote-bar');
+    const loveNextText = opVoteBar.find('[data-type="love"]').first().next('span').text().trim();
+    const opLoveCount = /^\d+$/.test(loveNextText) ? parseInt(loveNextText, 10) : 0;
+    let opTotalVotes = 0;
+    opVoteBar.children('span').each((_i, s) => {
+      const txt = $(s).text().trim();
+      if (/^\d+$/.test(txt)) {
+        opTotalVotes += parseInt(txt, 10);
+      }
+    });
+
     const parsed = parsePostsFromThreadHtml(res.text);
     if (parsed.posts.length === 0) {
       const entry: ThreadWordCountEntry = {
         opWordCount: 0,
+        opLoveCount,
+        opTotalVotes,
+        totalPages: parsed.totalPages || 1,
+        multiPageMeasured: true,
         expiresAt: Date.now() + THREAD_WORDCOUNT_TTL_MS,
       };
       setBoundedWordCountCache(cacheKey, entry);
@@ -881,7 +1076,7 @@ async function measureThreadOpWordCount(
     }
 
     const opPost = parsed.posts[0];
-    const opAuthorId = opPost.authorId;
+    const opAuthorId = parsed.showAuthorId || opPost.authorId;
     const opAuthor = opPost.author;
 
     let opWordCount = 0;
@@ -900,9 +1095,66 @@ async function measureThreadOpWordCount(
       }
     }
 
+    let multiPageMeasured = parsed.totalPages <= 1;
+    if (opts?.accurateMultiPage && parsed.totalPages > 1 && opAuthorId) {
+      try {
+        const showRes = await fetchFromSite(
+          vault,
+          'chromaso',
+          `/thread/${encodeURIComponent(threadId)}?show=${encodeURIComponent(opAuthorId)}`,
+          { timeoutMs: 8000 }
+        );
+        if (!showRes.isChallenge && showRes.status === 200) {
+          const showParsed = parsePostsFromThreadHtml(showRes.text);
+          const showTotalPages = Math.max(1, showParsed.totalPages);
+          let showWords = 0;
+          for (const p of showParsed.posts) {
+            showWords += p.paragraphs.join('').replace(/\s+/g, '').length;
+          }
+          if (showTotalPages === 1) {
+            opWordCount = Math.max(opWordCount, showWords);
+          } else {
+            const sampleLimit = Math.min(showTotalPages, 4);
+            const extraPages = await Promise.all(
+              Array.from({ length: sampleLimit - 1 }, (_, i) => i + 2).map((sp) =>
+                fetchFromSite(
+                  vault,
+                  'chromaso',
+                  `/thread/${encodeURIComponent(threadId)}/+${(sp - 1) * 20}?show=${encodeURIComponent(opAuthorId)}`,
+                  { timeoutMs: 7000 }
+                )
+                  .then((r) => (r.status === 200 && !r.isChallenge ? parsePostsFromThreadHtml(r.text) : null))
+                  .catch(() => null)
+              )
+            );
+            let measuredPages = 1;
+            for (const ep of extraPages) {
+              if (!ep) continue;
+              measuredPages += 1;
+              for (const p of ep.posts) {
+                showWords += p.paragraphs.join('').replace(/\s+/g, '').length;
+              }
+            }
+            const estimated =
+              showTotalPages > measuredPages
+                ? Math.round((showWords / measuredPages) * showTotalPages)
+                : showWords;
+            opWordCount = Math.max(opWordCount, estimated);
+          }
+          multiPageMeasured = true;
+        }
+      } catch {
+        // keep page 1 opWordCount
+      }
+    }
+
     const summarySnippet = snippetParts.join(' ').slice(0, 140) || undefined;
     const entry: ThreadWordCountEntry = {
       opWordCount,
+      opLoveCount,
+      opTotalVotes,
+      totalPages: parsed.totalPages || 1,
+      multiPageMeasured,
       summarySnippet,
       expiresAt: Date.now() + THREAD_WORDCOUNT_TTL_MS,
     };
@@ -916,7 +1168,8 @@ async function measureThreadOpWordCount(
 async function enrichAndFilterChromasoWordCounts(
   vault: UserSessionVault,
   items: UnifiedBook[],
-  minWords: number
+  minWords: number,
+  opts?: { forceMeasure?: boolean; accurateMultiPage?: boolean; concurrency?: number }
 ): Promise<{ items: UnifiedBook[]; filteredOutCount: number }> {
   if (items.length === 0) {
     return { items: [], filteredOutCount: 0 };
@@ -925,24 +1178,31 @@ async function enrichAndFilterChromasoWordCounts(
   const origin = getSiteOrigin(vault.chromaso.baseUrl);
   const measuredMap = new Map<string, ThreadWordCountEntry>();
   const toFetch: UnifiedBook[] = [];
+  const needMeasure = minWords > 0 || Boolean(opts?.forceMeasure);
 
   for (const item of items) {
     const cached = threadWordCountCache.get(`${origin}:${item.id}`);
-    if (cached && cached.expiresAt > Date.now()) {
+    const cacheValid =
+      cached &&
+      cached.expiresAt > Date.now() &&
+      (!opts?.accurateMultiPage || cached.multiPageMeasured || cached.totalPages <= 1);
+    if (cacheValid && cached) {
       measuredMap.set(item.id, cached);
-    } else if (minWords > 0) {
+    } else if (needMeasure) {
       toFetch.push(item);
     }
   }
 
   if (toFetch.length > 0) {
-    const BATCH_SIZE = 10;
+    const BATCH_SIZE = opts?.concurrency || 16;
     for (let i = 0; i < toFetch.length; i += BATCH_SIZE) {
       const batch = toFetch.slice(i, i + BATCH_SIZE);
       const settled = await Promise.all(
         batch.map(async (book) => ({
           id: book.id,
-          measured: await measureThreadOpWordCount(vault, book.id),
+          measured: await measureThreadOpWordCount(vault, book.id, {
+            accurateMultiPage: opts?.accurateMultiPage,
+          }),
         }))
       );
       for (const entry of settled) {
@@ -970,6 +1230,7 @@ async function enrichAndFilterChromasoWordCounts(
       kept.push({
         ...item,
         wordCount: measured.opWordCount,
+        favoriteCount: measured.opLoveCount,
         summary: enrichedSummary,
       });
     } else {
@@ -980,6 +1241,574 @@ async function enrichAndFilterChromasoWordCounts(
   return { items: kept, filteredOutCount };
 }
 
+function sortChromasoItems(
+  vault: UserSessionVault,
+  items: UnifiedBook[],
+  sortMode: ChromasoSortMode
+): UnifiedBook[] {
+  if (items.length <= 1) return items;
+  const origin = getSiteOrigin(vault.chromaso.baseUrl);
+  const arr = [...items];
+
+  if (sortMode === 'latest' || sortMode === 'sort') {
+    arr.sort((a, b) => {
+      const ta = threadTimestampCache.get(a.id)?.lastUpdateMs || Number(a.id) || 0;
+      const tb = threadTimestampCache.get(b.id)?.lastUpdateMs || Number(b.id) || 0;
+      if (tb !== ta) return tb - ta;
+      return (Number(b.id) || 0) - (Number(a.id) || 0);
+    });
+    return arr;
+  }
+
+  if (sortMode === 'newest') {
+    return arr
+      .sort((a, b) => {
+        const ta = threadTimestampCache.get(a.id)?.publishedAtMs || Number(a.id) || 0;
+        const tb = threadTimestampCache.get(b.id)?.publishedAtMs || Number(b.id) || 0;
+        if (tb !== ta) return tb - ta;
+        return (Number(b.id) || 0) - (Number(a.id) || 0);
+      })
+      .map((item) => {
+        const ts = threadTimestampCache.get(item.id);
+        return ts?.publishedAtText ? { ...item, updatedAt: ts.publishedAtText } : item;
+      });
+  }
+
+  if (sortMode === 'favorites') {
+    arr.sort((a, b) => {
+      const ma = threadWordCountCache.get(`${origin}:${a.id}`);
+      const mb = threadWordCountCache.get(`${origin}:${b.id}`);
+      const fa = a.favoriteCount ?? ma?.opLoveCount ?? -1;
+      const fb = b.favoriteCount ?? mb?.opLoveCount ?? -1;
+      if (fb !== fa) return fb - fa;
+      const va = ma?.opTotalVotes ?? -1;
+      const vb = mb?.opTotalVotes ?? -1;
+      if (vb !== va) return vb - va;
+      const ra = a.replyCount ?? 0;
+      const rb = b.replyCount ?? 0;
+      if (rb !== ra) return rb - ra;
+      const wa = a.wordCount ?? ma?.opWordCount ?? 0;
+      const wb = b.wordCount ?? mb?.opWordCount ?? 0;
+      return wb - wa;
+    });
+    return arr;
+  }
+
+  if (sortMode === 'words') {
+    arr.sort((a, b) => {
+      const ma = threadWordCountCache.get(`${origin}:${a.id}`);
+      const mb = threadWordCountCache.get(`${origin}:${b.id}`);
+      const wa = a.wordCount ?? ma?.opWordCount ?? -1;
+      const wb = b.wordCount ?? mb?.opWordCount ?? -1;
+      if (wb !== wa) return wb - wa;
+      const fa = a.favoriteCount ?? ma?.opLoveCount ?? 0;
+      const fb = b.favoriteCount ?? mb?.opLoveCount ?? 0;
+      if (fb !== fa) return fb - fa;
+      return (b.replyCount ?? 0) - (a.replyCount ?? 0);
+    });
+    return arr;
+  }
+
+  return arr;
+}
+
+const FALLBACK_SPLITTER_TAGS = [
+  '短篇',
+  '连载中',
+  '原创',
+  'AI生成',
+  '已完结',
+  '足控',
+  '榨精',
+  '羞辱',
+  '现实',
+  '校园',
+  '转载',
+  '翻译',
+  '纯爱',
+  '预览',
+  '丝袜',
+  '足交',
+  '女虐女',
+  '奇幻',
+];
+
+function extractUsedTagNormsFromExpr(expr: string): Set<string> {
+  const used = new Set<string>();
+  const matches = expr.matchAll(/#+([^\s()（）"']+)/g);
+  for (const m of matches) {
+    if (m[1]) used.add(normalizeForTagMatch(m[1]));
+  }
+  return used;
+}
+
+function pickBestSplitterTag(
+  sampleItems: UnifiedBook[],
+  usedTagNorms: Set<string>,
+  allTags: BookTag[]
+): string | null {
+  if (sampleItems.length > 0) {
+    const counts = new Map<string, { name: string; count: number }>();
+    for (const item of sampleItems) {
+      const seenInItem = new Set<string>();
+      for (const tag of item.tags) {
+        const norm = normalizeForTagMatch(tag.name);
+        if (!norm || usedTagNorms.has(norm) || seenInItem.has(norm)) continue;
+        seenInItem.add(norm);
+        const cur = counts.get(norm);
+        if (cur) cur.count += 1;
+        else counts.set(norm, { name: tag.name, count: 1 });
+      }
+    }
+    const target = sampleItems.length / 2;
+    let bestName: string | null = null;
+    let bestDist = Infinity;
+    for (const entry of counts.values()) {
+      const ratio = entry.count / sampleItems.length;
+      if (ratio >= 0.15 && ratio <= 0.85) {
+        const dist = Math.abs(entry.count - target);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestName = entry.name;
+        }
+      }
+    }
+    if (bestName) return bestName;
+  }
+
+  for (const candidate of FALLBACK_SPLITTER_TAGS) {
+    const norm = normalizeForTagMatch(candidate);
+    if (usedTagNorms.has(norm)) continue;
+    const official = allTags.find((t) => normalizeForTagMatch(t.name) === norm);
+    return official?.name || candidate;
+  }
+  return null;
+}
+
+interface ShardLeaf {
+  expr: string;
+  searchPath: string | null;
+  firstPageHtml: string;
+  totalPages: number;
+  capHit: boolean;
+  items: UnifiedBook[];
+}
+
+async function resolveShardedQueryPool(
+  vault: UserSessionVault,
+  opts: {
+    baseExpr: string;
+    label: string;
+    upstreamQuerySort: 'reply' | 'origin';
+    initialPage1Html: string;
+    initialSearchPath: string | null;
+    upstreamTotal?: number;
+    allTags: BookTag[];
+  }
+): Promise<ChromasoPooledCatalog> {
+  const origin = getSiteOrigin(vault.chromaso.baseUrl);
+  const poolKey = `${origin}:pool:${opts.upstreamQuerySort}:${opts.baseExpr}`;
+  const cached = chromasoPoolCache.get(poolKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached;
+  }
+  const inFlight = inFlightPoolBuilds.get(poolKey);
+  if (inFlight) {
+    return inFlight;
+  }
+
+  const buildPromise = (async (): Promise<ChromasoPooledCatalog> => {
+    const initialParsed = parseThreadList(vault, opts.initialPage1Html, opts.label);
+    const baseUsed = extractUsedTagNormsFromExpr(opts.baseExpr);
+    const MAX_DEPTH = 5;
+    const MAX_SHARDS = 18;
+    let totalLeafBudget = MAX_SHARDS;
+
+    const splitNode = async (
+      node: ShardLeaf,
+      usedNorms: Set<string>,
+      depth: number
+    ): Promise<ShardLeaf[]> => {
+      if (!node.capHit || depth >= MAX_DEPTH || totalLeafBudget <= 1) {
+        return [node];
+      }
+
+      const splitter = pickBestSplitterTag(node.items, usedNorms, opts.allTags);
+      if (!splitter) {
+        return [node];
+      }
+
+      const nextUsed = new Set(usedNorms);
+      nextUsed.add(normalizeForTagMatch(splitter));
+
+      const wrapped = wrapQueryExpr(node.expr);
+      const leftExpr = `${wrapped} #${splitter}`;
+      const rightExpr = `${wrapped} -#${splitter}`;
+
+      const [leftQ, rightQ] = await Promise.all([
+        followChromasoQuery(
+          vault,
+          `/query?type=thread&query=${encodeURIComponent(leftExpr)}&sort=${opts.upstreamQuerySort}`
+        ),
+        followChromasoQuery(
+          vault,
+          `/query?type=thread&query=${encodeURIComponent(rightExpr)}&sort=${opts.upstreamQuerySort}`
+        ),
+      ]);
+
+      if (leftQ.challenge || rightQ.challenge || leftQ.error || rightQ.error) {
+        return [node];
+      }
+
+      const leftParsed = parseThreadList(vault, leftQ.firstPageHtml, opts.label);
+      const rightParsed = parseThreadList(vault, rightQ.firstPageHtml, opts.label);
+
+      // If splitter failed to partition (one side empty and other side still capped), retry on current expr with next tag
+      if (leftParsed.items.length === 0 && rightParsed.items.length === 0) {
+        return [node];
+      }
+      if (leftParsed.items.length === 0) {
+        if (!rightParsed.capHit) {
+          return [
+            {
+              expr: rightExpr,
+              searchPath: rightQ.searchPath,
+              firstPageHtml: rightQ.firstPageHtml,
+              totalPages: rightParsed.totalPages,
+              capHit: false,
+              items: rightParsed.items,
+            },
+          ];
+        }
+        return splitNode(
+          {
+            expr: node.expr,
+            searchPath: node.searchPath,
+            firstPageHtml: node.firstPageHtml,
+            totalPages: node.totalPages,
+            capHit: node.capHit,
+            items: node.items,
+          },
+          nextUsed,
+          depth + 1
+        );
+      }
+      if (rightParsed.items.length === 0) {
+        if (!leftParsed.capHit) {
+          return [
+            {
+              expr: leftExpr,
+              searchPath: leftQ.searchPath,
+              firstPageHtml: leftQ.firstPageHtml,
+              totalPages: leftParsed.totalPages,
+              capHit: false,
+              items: leftParsed.items,
+            },
+          ];
+        }
+        return splitNode(
+          {
+            expr: node.expr,
+            searchPath: node.searchPath,
+            firstPageHtml: node.firstPageHtml,
+            totalPages: node.totalPages,
+            capHit: node.capHit,
+            items: node.items,
+          },
+          nextUsed,
+          depth + 1
+        );
+      }
+
+      totalLeafBudget -= 1; // splitting 1 node into 2 consumes 1 extra leaf slot
+      const leftLeaf: ShardLeaf = {
+        expr: leftExpr,
+        searchPath: leftQ.searchPath,
+        firstPageHtml: leftQ.firstPageHtml,
+        totalPages: leftParsed.totalPages,
+        capHit: leftParsed.capHit,
+        items: leftParsed.items,
+      };
+      const rightLeaf: ShardLeaf = {
+        expr: rightExpr,
+        searchPath: rightQ.searchPath,
+        firstPageHtml: rightQ.firstPageHtml,
+        totalPages: rightParsed.totalPages,
+        capHit: rightParsed.capHit,
+        items: rightParsed.items,
+      };
+
+      const [leftResolved, rightResolved] = await Promise.all([
+        splitNode(leftLeaf, nextUsed, depth + 1),
+        splitNode(rightLeaf, nextUsed, depth + 1),
+      ]);
+      return [...leftResolved, ...rightResolved];
+    };
+
+    const rootNode: ShardLeaf = {
+      expr: opts.baseExpr,
+      searchPath: opts.initialSearchPath,
+      firstPageHtml: opts.initialPage1Html,
+      totalPages: initialParsed.totalPages,
+      capHit: initialParsed.capHit,
+      items: initialParsed.items,
+    };
+
+    const leaves = await splitNode(rootNode, baseUsed, 0);
+
+    // Fetch remaining pages (2..totalPages) across all leaf shards in parallel batches
+    const pageRequests: Array<{ searchPath: string; offset: number }> = [];
+    for (const leaf of leaves) {
+      if (!leaf.searchPath || leaf.totalPages <= 1) continue;
+      for (let p = 2; p <= leaf.totalPages; p++) {
+        pageRequests.push({ searchPath: leaf.searchPath, offset: (p - 1) * 30 });
+      }
+    }
+
+    const extraPagesItems: UnifiedBook[][] = [];
+    const PAGE_BATCH = 10;
+    for (let i = 0; i < pageRequests.length; i += PAGE_BATCH) {
+      const batch = pageRequests.slice(i, i + PAGE_BATCH);
+      const fetched = await Promise.all(
+        batch.map(async (req) => {
+          const target = `${req.searchPath}/+${req.offset}`;
+          let res = await fetchFromSite(vault, 'chromaso', target).catch(() => null);
+          if (!res || (!res.isChallenge && res.status >= 500)) {
+            await new Promise((r) => setTimeout(r, 500));
+            res = await fetchFromSite(vault, 'chromaso', target).catch(() => null);
+          }
+          if (!res || res.isChallenge || res.status !== 200) return [];
+          return parseThreadList(vault, res.text, opts.label).items;
+        })
+      );
+      extraPagesItems.push(...fetched);
+    }
+
+    const deduped = new Map<string, UnifiedBook>();
+    for (const leaf of leaves) {
+      for (const item of leaf.items) {
+        if (!deduped.has(item.id)) deduped.set(item.id, item);
+      }
+    }
+    for (const list of extraPagesItems) {
+      for (const item of list) {
+        if (!deduped.has(item.id)) deduped.set(item.id, item);
+      }
+    }
+
+    const anyLeafCapped = leaves.some((l) => l.capHit);
+    const items = Array.from(deduped.values());
+    const catalog: ChromasoPooledCatalog = {
+      items,
+      upstreamTotal: opts.upstreamTotal,
+      partialCap: anyLeafCapped,
+      partialCapReason: anyLeafCapped
+        ? `已通过多维标签分卷突破 400 条限制，成功汇集 ${items.length.toLocaleString()} 部主题${
+            opts.upstreamTotal ? `（原站累计约 ${opts.upstreamTotal.toLocaleString()} 部）` : ''
+          }。如需查阅剩余分卷，可叠加下方「仅当前版块」「连载中 / 已完结」或「仅看原创」。`
+        : undefined,
+      expiresAt: Date.now() + POOL_CACHE_TTL_MS,
+    };
+
+    setBoundedPoolCache(poolKey, catalog);
+    return catalog;
+  })();
+
+  inFlightPoolBuilds.set(poolKey, buildPromise);
+  try {
+    return await buildPromise;
+  } finally {
+    inFlightPoolBuilds.delete(poolKey);
+  }
+}
+
+async function fetchBoardWindowPool(
+  vault: UserSessionVault,
+  opts: {
+    board: string;
+    boardLabel: string;
+    upstreamBoardSort: string;
+    maxPages: number;
+  }
+): Promise<{ items: UnifiedBook[]; challengeRequired?: boolean; totalPagesHint: number }> {
+  const origin = getSiteOrigin(vault.chromaso.baseUrl);
+  const cacheKey = `${origin}:board:${opts.board}:${opts.upstreamBoardSort}:${opts.maxPages}`;
+  const cached = chromasoPoolCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { items: cached.items, totalPagesHint: opts.maxPages };
+  }
+
+  const pageNums = Array.from({ length: opts.maxPages }, (_, i) => i + 1);
+  const responses = await Promise.all(
+    pageNums.map((p) => {
+      const offset = (p - 1) * 30;
+      const path =
+        opts.board === 'home'
+          ? offset > 0
+            ? `/+${offset}`
+            : '/'
+          : `/forum/${encodeURIComponent(opts.board)}${offset > 0 ? `/+${offset}` : ''}?sort=${encodeURIComponent(opts.upstreamBoardSort)}`;
+      return fetchFromSite(vault, 'chromaso', path).catch(() => null);
+    })
+  );
+
+  if (responses[0]?.isChallenge) {
+    return { items: [], challengeRequired: true, totalPagesHint: 1 };
+  }
+
+  const deduped = new Map<string, UnifiedBook>();
+  let totalPagesHint = 1;
+  for (const res of responses) {
+    if (!res || res.isChallenge || res.status !== 200) continue;
+    const parsed = parseThreadList(vault, res.text, opts.boardLabel);
+    if (parsed.totalPages > totalPagesHint) totalPagesHint = parsed.totalPages;
+    for (const item of parsed.items) {
+      if (!deduped.has(item.id)) deduped.set(item.id, item);
+    }
+  }
+
+  const items = Array.from(deduped.values());
+  setBoundedPoolCache(cacheKey, {
+    items,
+    partialCap: false,
+    expiresAt: Date.now() + 5 * 60 * 1000,
+  });
+
+  return { items, totalPagesHint };
+}
+
+async function rankAndPaginatePool(
+  vault: UserSessionVault,
+  poolItems: UnifiedBook[],
+  opts: {
+    sortMode: ChromasoSortMode;
+    page: number;
+    effectiveMinWords: number;
+  }
+): Promise<{
+  items: UnifiedBook[];
+  total: number;
+  totalPages: number;
+  hasMore: boolean;
+  filteredOutCount: number;
+}> {
+  const { sortMode, page, effectiveMinWords } = opts;
+  const origin = getSiteOrigin(vault.chromaso.baseUrl);
+  const pageSize = 30;
+
+  if (sortMode === 'favorites' || sortMode === 'words') {
+    let candidates = poolItems;
+    if (poolItems.length > 200) {
+      // Score candidates by engagement/length likelihood + include any already-cached threads
+      const scored = poolItems.map((item) => {
+        const isCached = threadWordCountCache.has(`${origin}:${item.id}`);
+        let score = isCached ? 10000 : 0;
+        if (sortMode === 'favorites') {
+          score += (item.replyCount || 0) * 10;
+        } else {
+          const tagNames = item.tags.map((t) => normalizeForTagMatch(t.name));
+          if (tagNames.some((n) => n === '中长篇' || n === '长篇')) score += 200;
+          if (tagNames.some((n) => n === '连载中' || n === '已完结')) score += 80;
+          if (tagNames.some((n) => n === '短篇')) score -= 120;
+          score += Math.min(item.replyCount || 0, 80) * 3;
+        }
+        return { item, score };
+      });
+      scored.sort((a, b) => b.score - a.score);
+      candidates = scored.slice(0, 180).map((s) => s.item);
+    }
+
+    const enrichedCandidates = await enrichAndFilterChromasoWordCounts(
+      vault,
+      candidates,
+      effectiveMinWords,
+      {
+        forceMeasure: true,
+        accurateMultiPage: sortMode === 'words',
+        concurrency: 20,
+      }
+    );
+
+    const enrichedMap = new Map(enrichedCandidates.items.map((it) => [it.id, it]));
+    const candidateIdSet = new Set(candidates.map((c) => c.id));
+    const combined: UnifiedBook[] = [...enrichedCandidates.items];
+
+    if (poolItems.length > 200) {
+      for (const item of poolItems) {
+        if (!candidateIdSet.has(item.id)) {
+          combined.push(item);
+        }
+      }
+    }
+
+    const sortedAll = sortChromasoItems(vault, combined, sortMode);
+    const total = sortedAll.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const start = (page - 1) * pageSize;
+    let pageItems = sortedAll.slice(start, start + pageSize);
+
+    const unmeasuredOnPage = pageItems.filter((it) => !enrichedMap.has(it.id));
+    let tailFilteredCount = 0;
+    if (unmeasuredOnPage.length > 0) {
+      const tailEnriched = await enrichAndFilterChromasoWordCounts(
+        vault,
+        unmeasuredOnPage,
+        effectiveMinWords,
+        {
+          forceMeasure: true,
+          accurateMultiPage: sortMode === 'words',
+          concurrency: 16,
+        }
+      );
+      tailFilteredCount = tailEnriched.filteredOutCount;
+      const tailMap = new Map(tailEnriched.items.map((it) => [it.id, it]));
+      const unmeasuredIds = new Set(unmeasuredOnPage.map((it) => it.id));
+      pageItems = pageItems.flatMap((it) => {
+        if (!unmeasuredIds.has(it.id)) return [it];
+        const updated = tailMap.get(it.id);
+        return updated ? [updated] : [];
+      });
+    }
+
+    return {
+      items: pageItems,
+      total,
+      totalPages,
+      hasMore: page < totalPages,
+      filteredOutCount: enrichedCandidates.filteredOutCount + tailFilteredCount,
+    };
+  }
+
+  // Time-based sorts (`sort`, `latest`, `newest`) on a pooled catalog: sort first, slice page, then measure current page
+  const sortedAll = sortChromasoItems(vault, poolItems, sortMode);
+  const total = sortedAll.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const start = (page - 1) * pageSize;
+  const rawSlice = sortedAll.slice(start, start + pageSize);
+  const filtered = await enrichAndFilterChromasoWordCounts(vault, rawSlice, effectiveMinWords);
+
+  return {
+    items: filtered.items,
+    total,
+    totalPages,
+    hasMore: page < totalPages,
+    filteredOutCount: filtered.filteredOutCount,
+  };
+}
+
+export interface ChromasoBrowseFilters {
+  board?: string;
+  page?: number;
+  tagId?: string;
+  tagName?: string;
+  status?: string;
+  originalOnly?: boolean;
+  sort?: string;
+  q?: string;
+  minWords?: number;
+  searchScope?: 'all' | 'board';
+}
+
 export async function browseChromaso(
   vault: UserSessionVault,
   filters: ChromasoBrowseFilters = {}
@@ -987,7 +1816,10 @@ export async function browseChromaso(
   const board = filters.board || '18';
   const page = Math.max(1, filters.page || 1);
   const boardObj = CHROMASO_BOARDS.find((b) => b.id === board) || CHROMASO_BOARDS[0];
-  const sortQuery = filters.sort ? `?sort=${encodeURIComponent(filters.sort)}` : '';
+  const sortMode = normalizeChromasoSort(filters.sort);
+  const upstreamQuerySort: 'reply' | 'origin' = sortMode === 'newest' ? 'origin' : 'reply';
+  const upstreamBoardSort =
+    sortMode === 'newest' ? 'first' : sortMode === 'latest' ? 'last' : 'sort';
 
   try {
     const allTags = await getAllChromasoTags(vault);
@@ -1039,13 +1871,17 @@ export async function browseChromaso(
       const searchRes = await searchChromaso(vault, filters.q.trim(), page, {
         boardLabel: scopedBoardLabel,
         extraTagTokens,
-        sort: filters.sort,
+        sort: sortMode,
       });
+      const forceMeasure = sortMode === 'favorites' || sortMode === 'words';
       const filtered = await enrichAndFilterChromasoWordCounts(
         vault,
         searchRes.items,
-        effectiveMinWords
+        effectiveMinWords,
+        { forceMeasure, accurateMultiPage: sortMode === 'words', concurrency: 16 }
       );
+      const sortedItems = sortChromasoItems(vault, filtered.items, sortMode);
+
       const labelParts = [`搜索：${filters.q.trim()}`];
       if (scopedBoardLabel) labelParts.push(scopedBoardLabel);
       if (filters.status === 'finished') labelParts.push('已完结');
@@ -1056,7 +1892,7 @@ export async function browseChromaso(
         source: 'chromaso',
         sourceName: 'M系镜像',
         boardLabel: labelParts.join(' · '),
-        items: filtered.items,
+        items: sortedItems,
         page,
         total: searchRes.total,
         totalIsEstimate: searchRes.totalIsEstimate,
@@ -1102,8 +1938,8 @@ export async function browseChromaso(
       const comboOutcome = await fetchChromasoCombinedQueryPage(vault, {
         queryExpr,
         label: combinedLabel,
-        page,
-        sortQuery,
+        page: 1,
+        upstreamQuerySort,
       });
 
       if (comboOutcome.isChallenge) {
@@ -1120,64 +1956,122 @@ export async function browseChromaso(
         };
       }
 
-      if (comboOutcome.emptyOverflowPage) {
+      const parsedPage1 = parseThreadList(vault, comboOutcome.text, combinedLabel);
+
+      // Automatically shard when > 400 cap is hit, OR build multi-page pool for favorites/words sorting
+      if (parsedPage1.capHit || ((sortMode === 'favorites' || sortMode === 'words') && parsedPage1.totalPages > 1)) {
+        const pool = await resolveShardedQueryPool(vault, {
+          baseExpr: queryExpr,
+          label: combinedLabel,
+          upstreamQuerySort,
+          initialPage1Html: comboOutcome.text,
+          initialSearchPath: comboOutcome.searchPath,
+          upstreamTotal: parsedPage1.searchTotalCount,
+          allTags,
+        });
+        const ranked = await rankAndPaginatePool(vault, pool.items, {
+          sortMode,
+          page,
+          effectiveMinWords,
+        });
         return {
           source: 'chromaso',
           sourceName: 'M系镜像',
           boardLabel: combinedLabel,
-          items: [],
+          items: ranked.items,
           page,
-          total: 0,
-          totalPages: 1,
-          hasMore: false,
-          filteredOutCount: 0,
+          total: ranked.total,
+          totalIsEstimate: pool.partialCap,
+          totalPages: ranked.totalPages,
+          hasMore: ranked.hasMore,
+          capReason: pool.partialCapReason,
+          filteredOutCount: ranked.filteredOutCount,
           appliedMinWords: effectiveMinWords,
           boards: CHROMASO_BOARDS,
         };
       }
 
-      const parsed = parseThreadList(vault, comboOutcome.text, combinedLabel);
+      // Uncapped fast path (<= 400 items)
+      let pageHtml = comboOutcome.text;
+      if (page > 1) {
+        const pagedOutcome = await fetchChromasoCombinedQueryPage(vault, {
+          queryExpr,
+          label: combinedLabel,
+          page,
+          upstreamQuerySort,
+        });
+        if (pagedOutcome.isChallenge) {
+          return {
+            source: 'chromaso',
+            sourceName: 'M系镜像',
+            boardLabel: combinedLabel,
+            items: [],
+            page,
+            hasMore: false,
+            boards: CHROMASO_BOARDS,
+            challengeRequired: true,
+            challengeMessage: 'M系镜像当前需要人机校验，请在「书源与账号」中配置 Cookie。',
+          };
+        }
+        if (pagedOutcome.emptyOverflowPage) {
+          return {
+            source: 'chromaso',
+            sourceName: 'M系镜像',
+            boardLabel: combinedLabel,
+            items: [],
+            page,
+            total: 0,
+            totalPages: 1,
+            hasMore: false,
+            filteredOutCount: 0,
+            appliedMinWords: effectiveMinWords,
+            boards: CHROMASO_BOARDS,
+          };
+        }
+        pageHtml = pagedOutcome.text;
+      }
+
+      const parsed = page === 1 ? parsedPage1 : parseThreadList(vault, pageHtml, combinedLabel);
       const filtered = await enrichAndFilterChromasoWordCounts(
         vault,
         parsed.items,
-        effectiveMinWords
+        effectiveMinWords,
+        {
+          forceMeasure: sortMode === 'favorites' || sortMode === 'words',
+          accurateMultiPage: sortMode === 'words',
+        }
       );
+      const sortedItems = sortChromasoItems(vault, filtered.items, sortMode);
       const total =
-        parsed.capHit
-          ? parsed.capLimit || 400
-          : typeof parsed.searchTotalCount === 'number'
-            ? parsed.searchTotalCount
-            : parsed.totalPages > 1
-              ? parsed.totalPages * 30
-              : parsed.items.length;
+        typeof parsed.searchTotalCount === 'number'
+          ? parsed.searchTotalCount
+          : parsed.totalPages > 1
+            ? parsed.totalPages * 30
+            : parsed.items.length;
 
       return {
         source: 'chromaso',
         sourceName: 'M系镜像',
         boardLabel: combinedLabel,
-        items: filtered.items,
+        items: sortedItems,
         page,
         total,
-        totalIsEstimate: !parsed.capHit && typeof parsed.searchTotalCount !== 'number' && parsed.totalPages > 1,
+        totalIsEstimate: typeof parsed.searchTotalCount !== 'number' && parsed.totalPages > 1,
         totalPages: parsed.totalPages,
         hasMore: parsed.hasMore,
-        capLimit: parsed.capHit ? parsed.capLimit || 400 : undefined,
-        capReason: parsed.capHit
-          ? '受 M系镜像原站搜索接口上限限制，单次最多返回前 400 条主题（14 页）。建议继续叠加其他条件缩小范围。'
-          : undefined,
         filteredOutCount: filtered.filteredOutCount,
         appliedMinWords: effectiveMinWords,
         boards: CHROMASO_BOARDS,
       };
     }
 
-    // 3. Single Tag Browse (`/tag/:id` -> follows `全部主题（N）` query when > 100)
+    // 3. Single Tag Browse (`/tag/:id` -> follows `全部主题（N）` query when > 100, and auto-shards when > 400)
     if (resolvedTagId || resolvedTagName) {
       const tagOutcome = await fetchChromasoTagPage(vault, {
         tagId: resolvedTagId,
         tagName: resolvedTagName,
-        page,
-        sortQuery,
+        page: 1,
+        upstreamQuerySort,
       });
 
       if (tagOutcome.isChallenge) {
@@ -1194,63 +2088,151 @@ export async function browseChromaso(
         };
       }
 
-      if (tagOutcome.emptyOverflowPage) {
+      // Small tag (<= 100 threads directly on /tag/:id): paginate & sort in memory cleanly
+      if (tagOutcome.smallTagItems) {
+        const ranked = await rankAndPaginatePool(vault, tagOutcome.smallTagItems, {
+          sortMode,
+          page,
+          effectiveMinWords,
+        });
         return {
           source: 'chromaso',
           sourceName: 'M系镜像',
           boardLabel: tagOutcome.labelFromPage,
-          items: [],
+          items: ranked.items,
           page,
-          total: tagOutcome.totalCount,
-          totalPages: 1,
-          hasMore: false,
-          filteredOutCount: 0,
+          total: ranked.total,
+          totalIsEstimate: false,
+          totalPages: ranked.totalPages,
+          hasMore: ranked.hasMore,
+          filteredOutCount: ranked.filteredOutCount,
           appliedMinWords: effectiveMinWords,
           boards: CHROMASO_BOARDS,
         };
       }
 
-      const parsed = parseThreadList(vault, tagOutcome.text, tagOutcome.labelFromPage);
-      const filtered = await enrichAndFilterChromasoWordCounts(
-        vault,
-        parsed.items,
-        effectiveMinWords
-      );
-
+      const parsedPage1 = parseThreadList(vault, tagOutcome.text, tagOutcome.labelFromPage);
       const upstreamTotal =
         typeof tagOutcome.totalCount === 'number'
           ? tagOutcome.totalCount
-          : parsed.searchTotalCount;
-      const capHit =
-        parsed.capHit ||
-        (typeof upstreamTotal === 'number' && upstreamTotal > 400 && parsed.totalPages <= 14);
-      const capLimit = capHit ? parsed.capLimit || 400 : undefined;
-      const total = capHit
-        ? capLimit!
-        : typeof upstreamTotal === 'number'
+          : parsedPage1.searchTotalCount;
+      const hitCap =
+        parsedPage1.capHit ||
+        (typeof upstreamTotal === 'number' && upstreamTotal > 400 && parsedPage1.totalPages <= 14);
+
+      const effectiveBaseExpr =
+        tagOutcome.queryExpr ||
+        (resolvedTagName
+          ? resolvedTagId
+            ? `#${resolvedTagName}`
+            : buildChromasoSearchQuery(resolvedTagName)
+          : '');
+
+      if (
+        effectiveBaseExpr &&
+        (hitCap || ((sortMode === 'favorites' || sortMode === 'words') && parsedPage1.totalPages > 1))
+      ) {
+        const pool = await resolveShardedQueryPool(vault, {
+          baseExpr: effectiveBaseExpr,
+          label: tagOutcome.labelFromPage,
+          upstreamQuerySort,
+          initialPage1Html: tagOutcome.text,
+          initialSearchPath: tagOutcome.searchPath,
+          upstreamTotal,
+          allTags,
+        });
+        const ranked = await rankAndPaginatePool(vault, pool.items, {
+          sortMode,
+          page,
+          effectiveMinWords,
+        });
+        return {
+          source: 'chromaso',
+          sourceName: 'M系镜像',
+          boardLabel: tagOutcome.labelFromPage,
+          items: ranked.items,
+          page,
+          total: ranked.total,
+          totalIsEstimate: pool.partialCap,
+          totalPages: ranked.totalPages,
+          hasMore: ranked.hasMore,
+          upstreamTotal: pool.partialCap ? upstreamTotal : undefined,
+          capReason: pool.partialCapReason,
+          filteredOutCount: ranked.filteredOutCount,
+          appliedMinWords: effectiveMinWords,
+          boards: CHROMASO_BOARDS,
+        };
+      }
+
+      // Uncapped query tag (101..400 items)
+      let pageHtml = tagOutcome.text;
+      if (page > 1) {
+        const pagedOutcome = await fetchChromasoTagPage(vault, {
+          tagId: resolvedTagId,
+          tagName: resolvedTagName,
+          page,
+          upstreamQuerySort,
+        });
+        if (pagedOutcome.isChallenge) {
+          return {
+            source: 'chromaso',
+            sourceName: 'M系镜像',
+            boardLabel: pagedOutcome.labelFromPage,
+            items: [],
+            page,
+            hasMore: false,
+            boards: CHROMASO_BOARDS,
+            challengeRequired: true,
+            challengeMessage: 'M系镜像当前需要人机校验，请在「书源与账号」中配置 Cookie。',
+          };
+        }
+        if (pagedOutcome.emptyOverflowPage) {
+          return {
+            source: 'chromaso',
+            sourceName: 'M系镜像',
+            boardLabel: pagedOutcome.labelFromPage,
+            items: [],
+            page,
+            total: pagedOutcome.totalCount,
+            totalPages: 1,
+            hasMore: false,
+            filteredOutCount: 0,
+            appliedMinWords: effectiveMinWords,
+            boards: CHROMASO_BOARDS,
+          };
+        }
+        pageHtml = pagedOutcome.text;
+      }
+
+      const parsed = page === 1 ? parsedPage1 : parseThreadList(vault, pageHtml, tagOutcome.labelFromPage);
+      const filtered = await enrichAndFilterChromasoWordCounts(
+        vault,
+        parsed.items,
+        effectiveMinWords,
+        {
+          forceMeasure: sortMode === 'favorites' || sortMode === 'words',
+          accurateMultiPage: sortMode === 'words',
+        }
+      );
+      const sortedItems = sortChromasoItems(vault, filtered.items, sortMode);
+      const total =
+        typeof upstreamTotal === 'number'
           ? upstreamTotal
           : parsed.totalPages > 1
             ? parsed.totalPages * 30
             : parsed.items.length;
-      const totalIsEstimate = !capHit && typeof upstreamTotal !== 'number' && parsed.totalPages > 1;
+      const totalIsEstimate = typeof upstreamTotal !== 'number' && parsed.totalPages > 1;
 
       return {
         source: 'chromaso',
         sourceName: 'M系镜像',
         boardLabel: tagOutcome.labelFromPage,
-        items: filtered.items,
+        items: sortedItems,
         page,
         total,
         totalIsEstimate,
         totalPages: parsed.totalPages,
         hasMore: parsed.hasMore,
-        upstreamTotal: capHit ? upstreamTotal : undefined,
-        capLimit,
-        capReason: capHit
-          ? `M系镜像原站标签搜索最多只返回前 ${capLimit} 部（${parsed.totalPages} 页）${
-              upstreamTotal ? `，该标签原站累计共有 ${upstreamTotal.toLocaleString()} 部主题` : ''
-            }。可叠加下方「仅当前版块」「连载中 / 已完结」或「仅看原创」细分查看其余分卷。`
-          : undefined,
         filteredOutCount: filtered.filteredOutCount,
         appliedMinWords: effectiveMinWords,
         boards: CHROMASO_BOARDS,
@@ -1258,12 +2240,58 @@ export async function browseChromaso(
     }
 
     // 4. Direct Forum / Homepage List (`/forum/:id` or `/`)
+    const needsWindowedPool =
+      sortMode === 'favorites' ||
+      sortMode === 'words' ||
+      (board === 'home' && sortMode === 'newest');
+
+    if (needsWindowedPool && page <= 6) {
+      const windowPool = await fetchBoardWindowPool(vault, {
+        board,
+        boardLabel: boardObj.label,
+        upstreamBoardSort: 'sort',
+        maxPages: 6,
+      });
+      if (windowPool.challengeRequired) {
+        return {
+          source: 'chromaso',
+          sourceName: 'M系镜像',
+          boardLabel: boardObj.label,
+          items: [],
+          page,
+          hasMore: false,
+          boards: CHROMASO_BOARDS,
+          challengeRequired: true,
+          challengeMessage: 'M系镜像当前需要人机校验，请在「书源与账号」中配置 Cookie。',
+        };
+      }
+      const ranked = await rankAndPaginatePool(vault, windowPool.items, {
+        sortMode,
+        page,
+        effectiveMinWords,
+      });
+      return {
+        source: 'chromaso',
+        sourceName: 'M系镜像',
+        boardLabel: boardObj.label,
+        items: ranked.items,
+        page,
+        total: ranked.total,
+        totalIsEstimate: true,
+        totalPages: ranked.totalPages,
+        hasMore: ranked.hasMore,
+        filteredOutCount: ranked.filteredOutCount,
+        appliedMinWords: effectiveMinWords,
+        boards: CHROMASO_BOARDS,
+      };
+    }
+
     const path =
       board === 'home'
         ? offset > 0
           ? `/+${offset}`
           : '/'
-        : `/forum/${encodeURIComponent(board)}${offset > 0 ? `/+${offset}` : ''}${sortQuery}`;
+        : `/forum/${encodeURIComponent(board)}${offset > 0 ? `/+${offset}` : ''}?sort=${encodeURIComponent(upstreamBoardSort)}`;
 
     const res = await fetchFromSite(vault, 'chromaso', path);
     if (res.isChallenge) {
@@ -1286,6 +2314,13 @@ export async function browseChromaso(
       rawItems,
       effectiveMinWords
     );
+    const displayItems =
+      sortMode === 'newest'
+        ? filtered.items.map((it) => {
+            const ts = threadTimestampCache.get(it.id);
+            return ts?.publishedAtText ? { ...it, updatedAt: ts.publishedAtText } : it;
+          })
+        : filtered.items;
     const totalIsEstimate = totalPages > 1;
     const total =
       totalPages > 1
@@ -1298,7 +2333,7 @@ export async function browseChromaso(
       source: 'chromaso',
       sourceName: 'M系镜像',
       boardLabel: boardObj.label,
-      items: filtered.items,
+      items: displayItems,
       page,
       total,
       totalIsEstimate,
@@ -1333,7 +2368,8 @@ export async function searchChromaso(
     const normQuery = normalizeForTagMatch(query);
     const origin = getSiteOrigin(vault.chromaso.baseUrl);
     const offset = (page - 1) * 30;
-    const sortQuery = opts?.sort ? `?sort=${encodeURIComponent(opts.sort)}` : '';
+    const sortMode = normalizeChromasoSort(opts?.sort);
+    const upstreamQuerySort: 'reply' | 'origin' = sortMode === 'newest' ? 'origin' : 'reply';
     const extraTokens = opts?.extraTagTokens?.length
       ? opts.extraTagTokens
       : opts?.boardLabel
@@ -1367,13 +2403,13 @@ export async function searchChromaso(
       totalCount: number;
       totalIsEstimate: boolean;
     }> => {
-      const cacheKey = `${origin}:q:${effectiveQuery}`;
+      const cacheKey = `${origin}:q:${upstreamQuerySort}:${effectiveQuery}`;
       const cached = textSearchSessionCache.get(cacheKey);
       if (cached && cached.expiresAt > Date.now() && cached.searchPath) {
         const res = await fetchFromSite(
           vault,
           'chromaso',
-          `${cached.searchPath}${offset > 0 ? `/+${offset}` : ''}${sortQuery}`
+          `${cached.searchPath}${offset > 0 ? `/+${offset}` : ''}`
         );
         if (res.isChallenge) {
           return { items: [], challenge: true, hasMore: false, totalCount: 0, totalIsEstimate: false };
@@ -1396,7 +2432,7 @@ export async function searchChromaso(
 
       const qOutcome = await followChromasoQuery(
         vault,
-        `/query?query=${encodeURIComponent(effectiveQuery)}&type=thread`
+        `/query?query=${encodeURIComponent(effectiveQuery)}&type=thread&sort=${upstreamQuerySort}`
       );
       if (qOutcome.challenge) {
         return { items: [], challenge: true, hasMore: false, totalCount: 0, totalIsEstimate: false };
@@ -1408,11 +2444,11 @@ export async function searchChromaso(
           searchPath: qOutcome.searchPath,
           expiresAt: Date.now() + SEARCH_SESSION_TTL_MS,
         });
-        if (page > 1 || sortQuery) {
+        if (page > 1) {
           const pagedRes = await fetchFromSite(
             vault,
             'chromaso',
-            `${qOutcome.searchPath}${offset > 0 ? `/+${offset}` : ''}${sortQuery}`
+            `${qOutcome.searchPath}${offset > 0 ? `/+${offset}` : ''}`
           );
           if (pagedRes.isChallenge) {
             return { items: [], challenge: true, hasMore: false, totalCount: 0, totalIsEstimate: false };
@@ -1450,14 +2486,34 @@ export async function searchChromaso(
         tagId: tag.id,
         tagName: tag.name,
         page,
-        sortQuery,
+        upstreamQuerySort,
       }).catch(() => null);
-      if (!outcome || outcome.isChallenge || outcome.emptyOverflowPage || !outcome.text) {
+      if (!outcome || outcome.isChallenge || outcome.emptyOverflowPage) {
         return {
           items: [] as UnifiedBook[],
           challenge: Boolean(outcome?.isChallenge),
           hasMore: false,
           totalCount: outcome?.totalCount || 0,
+          totalIsEstimate: false,
+        };
+      }
+      if (outcome.smallTagItems) {
+        const start = (page - 1) * 30;
+        const slice = outcome.smallTagItems.slice(start, start + 30);
+        return {
+          items: slice,
+          challenge: false,
+          hasMore: start + 30 < outcome.smallTagItems.length,
+          totalCount: outcome.smallTagItems.length,
+          totalIsEstimate: false,
+        };
+      }
+      if (!outcome.text) {
+        return {
+          items: [] as UnifiedBook[],
+          challenge: false,
+          hasMore: false,
+          totalCount: outcome.totalCount || 0,
           totalIsEstimate: false,
         };
       }

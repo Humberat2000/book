@@ -3619,20 +3619,31 @@ export function SiteBrowser({
             {meta.sortOptions.length > 0 && (
               <div className="flex flex-wrap items-center gap-1">
                 <span className="text-[var(--text-muted)]">排序：</span>
-                {meta.sortOptions.map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => onUpdateFilter({ sort: s.id, page: 1 })}
-                    className={`cursor-pointer rounded px-2 py-0.5 whitespace-nowrap ${
-                      (filterState.sort || meta.sortOptions[0]?.id) === s.id
-                        ? 'bg-[var(--bg-subtle)] font-medium text-[var(--text-ink)]'
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
-                    }`}
-                  >
-                    {s.label}
-                  </button>
-                ))}
+                {meta.sortOptions.map((s) => {
+                  const rawSort = filterState.sort || meta.sortOptions[0]?.id;
+                  const normalizedSort =
+                    site === 'chromaso'
+                      ? rawSort === 'last'
+                        ? 'latest'
+                        : rawSort === 'new' || rawSort === 'first' || rawSort === 'origin'
+                          ? 'newest'
+                          : rawSort
+                      : rawSort;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => onUpdateFilter({ sort: s.id, page: 1 })}
+                      className={`cursor-pointer rounded px-2 py-0.5 whitespace-nowrap ${
+                        normalizedSort === s.id
+                          ? 'bg-[var(--bg-subtle)] font-medium text-[var(--text-ink)]'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
+                      }`}
+                    >
+                      {s.label}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>

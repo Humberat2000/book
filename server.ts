@@ -15,6 +15,7 @@ import {
   getAliceswMyAuthorBooks,
   getAliceswRankings,
   getAliceswTagsCatalog,
+  resolveAliceInternalId,
   searchAlicesw,
 } from './src/server/adapters/alicesw.ts';
 import {
@@ -962,7 +963,7 @@ async function startServer() {
     try {
       const origin = getSiteOrigin(vault[site].baseUrl);
       if (site === 'alicesw') {
-        const internalId = String(bookId).split(':')[0];
+        const { internalId } = await resolveAliceInternalId(vault, String(bookId));
         const numericId = Number(internalId);
         const upRes = await fetchFromSite(
           vault,
@@ -1281,10 +1282,10 @@ async function startServer() {
       res.status(400).json({ ok: false, message: '缺少作品 ID' });
       return;
     }
-    const internalId = String(bookId).split(':')[0];
     const origin = getSiteOrigin(vault.alicesw.baseUrl);
     const isRemove = action === 'remove';
     try {
+      const { internalId } = await resolveAliceInternalId(vault, String(bookId));
       const upRes = await fetchFromSite(
         vault,
         'alicesw',
@@ -1426,10 +1427,11 @@ async function startServer() {
     }
     const origin = getSiteOrigin(vault.alicesw.baseUrl);
     try {
+      const { internalId } = await resolveAliceInternalId(vault, String(bookId));
       const upRes = await fetchFromSite(
         vault,
         'alicesw',
-        `${origin}/api/v1/author/books/${encodeURIComponent(String(bookId).split(':')[0])}/chapters`,
+        `${origin}/api/v1/author/books/${encodeURIComponent(internalId)}/chapters`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
