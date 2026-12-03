@@ -79,14 +79,9 @@ export function TagActionPopover({
               className="flex w-full cursor-pointer items-center gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-left transition-colors hover:border-[var(--accent-primary)]"
             >
               <User className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" aria-hidden="true" />
-              <div>
-                <p className="text-sm font-medium text-[var(--text-ink)]">
-                  查看作者个人主页
-                </p>
-                <p className="text-xs text-[var(--text-muted)]">
-                  查看简介、徽章及该作者在 {action.sourceName} 的全部作品
-                </p>
-              </div>
+              <span className="text-sm font-medium text-[var(--text-ink)]">
+                查看作者主页
+              </span>
             </button>
           )}
 
@@ -99,14 +94,9 @@ export function TagActionPopover({
             className="flex w-full cursor-pointer items-center gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-left transition-colors hover:border-[var(--accent-primary)]"
           >
             <Filter className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" aria-hidden="true" />
-            <div>
-              <p className="text-sm font-medium text-[var(--text-ink)]">
-                仅在 {action.sourceName} 按此{kindLabel}筛选
-              </p>
-              <p className="text-xs text-[var(--text-muted)]">
-                留在当前书源原生视图中查看同类作品
-              </p>
-            </div>
+            <span className="text-sm font-medium text-[var(--text-ink)]">
+              在 {action.sourceName} 按此{kindLabel}筛选
+            </span>
           </button>
 
           <button
@@ -118,14 +108,9 @@ export function TagActionPopover({
             className="flex w-full cursor-pointer items-center gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-left transition-colors hover:border-[var(--accent-primary)]"
           >
             <Globe className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" aria-hidden="true" />
-            <div>
-              <p className="text-sm font-medium text-[var(--text-ink)]">
-                跨三站搜索“{cleanSearchTerm}”
-              </p>
-              <p className="text-xs text-[var(--text-muted)]">
-                同时在爱丽丝书屋、M系镜像与 Pixiv 小说检索相关作品
-              </p>
-            </div>
+            <span className="text-sm font-medium text-[var(--text-ink)]">
+              全站搜索“{cleanSearchTerm}”
+            </span>
           </button>
         </div>
       </div>

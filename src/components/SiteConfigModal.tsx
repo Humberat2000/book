@@ -451,24 +451,18 @@ export function SiteConfigModal({
               <div className="min-w-0 space-y-0.5">
                 <p className="font-medium text-[var(--text-ink)]">
                   {cloudStatus?.tableReady
-                    ? '内置个人云端持久登录已启用'
+                    ? '云端同步已连接'
                     : cloudStatus?.error
                       ? '云端持久连接异常'
                       : '当前访问实例未接入云端数据库'}
                 </p>
-                <p
-                  className={`text-[11px] leading-relaxed ${
-                    cloudStatus?.error || !cloudStatus?.tableReady
-                      ? 'text-red-700 dark:text-red-300'
-                      : 'text-[var(--text-muted)]'
-                  }`}
-                >
-                  {cloudStatus?.tableReady
-                    ? '爱丽丝书屋、M系镜像与 Pixiv 的登录会话已托管保存，重启或更换设备打开均自动恢复。'
-                    : cloudStatus?.error
+                {!cloudStatus?.tableReady && (
+                  <p className="text-[11px] leading-relaxed text-red-700 dark:text-red-300">
+                    {cloudStatus?.error
                       ? cloudStatus.error
                       : '当前访问的服务未读取到 Supabase 环境变量（若在手机打开分享链接，请在 AI Studio 重新部署并同步 Secrets，或改用同一开发预览地址）。'}
-                </p>
+                  </p>
+                )}
               </div>
             </div>
             <button
@@ -520,18 +514,17 @@ export function SiteConfigModal({
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 text-xs">
                 <div className="min-w-0 flex-1 space-y-1">
                   <p className="font-medium text-[var(--text-ink)]">
-                    当前状态：
                     {current?.loggedInUser
-                      ? `已登录验证（${current.loggedInUser}${current.pixivUserId ? ` · UID ${current.pixivUserId}` : ''}）`
+                      ? `已登录（${current.loggedInUser}${current.pixivUserId ? ` · UID ${current.pixivUserId}` : ''}）`
                       : current?.hasCookies
-                        ? `已保存 ${current.cookieCount} 项凭证，请点击右侧验证登录态`
-                        : '未绑定 Pixiv 登录账号（需登录后加载内容）'}
+                        ? `已保存 ${current.cookieCount} 项凭证，点击右侧验证`
+                        : '未绑定 Pixiv 登录账号'}
                   </p>
-                  <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                    {current?.loggedInUser
-                      ? '已解锁 R-18 分级、关注作者更新、云端个人收藏同步及站内收藏/喜欢/评论。'
-                      : 'Pixiv 官方登录启用 Cloudflare 与 Google 人机验证，绑定已登录浏览器的 PHPSESSID 后即可完整使用。'}
-                  </p>
+                  {!current?.loggedInUser && (
+                    <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                      绑定已登录浏览器的 PHPSESSID 即可访问。
+                    </p>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
@@ -607,7 +600,7 @@ export function SiteConfigModal({
                     type="text"
                     value={userAgent}
                     onChange={(e) => setUserAgent(e.target.value)}
-                    placeholder="留空则使用默认桌面浏览器 UA（如粘贴 cURL 会自动提取）"
+                    placeholder="留空使用默认 UA（粘贴 cURL 会自动提取）"
                     className="font-mono-num w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-xs text-[var(--text-ink)] focus:border-[var(--accent-primary)] focus:outline-none"
                   />
                 </div>
@@ -758,11 +751,11 @@ export function SiteConfigModal({
                     </button>
                   )}
                 </div>
-                <p className="text-xs text-[var(--text-muted)]">
-                  {activeSite === 'alicesw'
-                    ? '爱丽丝书屋需填写注册邮箱与密码；登录成功后「统一书架」将自动刷新并同步云端收藏与喜欢记录。'
-                    : '请填写您在 M系镜像 注册的用户名与密码（登录成功后会自动验证主页状态并同步账号书架）。'}
-                </p>
+                {activeSite === 'alicesw' && (
+                  <p className="text-xs text-[var(--text-muted)]">
+                    需填写注册邮箱、密码及右侧图片验证码。
+                  </p>
+                )}
                 <div className="grid gap-3 sm:grid-cols-2">
                   <input
                     type="text"
@@ -874,7 +867,7 @@ export function SiteConfigModal({
                     rows={2}
                     value={rawCookie}
                     onChange={(e) => setRawCookie(e.target.value)}
-                    placeholder="粘贴 Cookie 字符串或 Copy as cURL 命令（留空则保持原有 Cookie）"
+                    placeholder="粘贴 Cookie 或 Copy as cURL（留空保持原有 Cookie）"
                     className="font-mono-num w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 text-xs text-[var(--text-ink)] focus:border-[var(--accent-primary)] focus:outline-none"
                   />
                 </div>
@@ -889,14 +882,14 @@ export function SiteConfigModal({
                       onClick={() => setUserAgent(navigator.userAgent)}
                       className="cursor-pointer text-[11px] font-medium text-[var(--accent-primary)] hover:underline"
                     >
-                      一键填入当前浏览器 UA
+                      填入当前浏览器 UA
                     </button>
                   </div>
                   <input
                     type="text"
                     value={userAgent}
                     onChange={(e) => setUserAgent(e.target.value)}
-                    placeholder="留空则使用默认桌面浏览器 UA"
+                    placeholder="留空使用默认 UA"
                     className="font-mono-num w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-xs text-[var(--text-ink)] focus:border-[var(--accent-primary)] focus:outline-none"
                   />
                 </div>

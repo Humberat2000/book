@@ -77,14 +77,14 @@ export function PaginationBar({
   return (
     <nav
       aria-label="分页导航"
-      className="flex flex-wrap items-center justify-center gap-x-2 gap-y-2.5 border-t border-[var(--border-hairline)] pt-5 text-xs"
+      className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-2.5 border-t border-[var(--border-hairline)] pt-5 text-xs"
     >
       {/* 上一页 */}
       <button
         type="button"
         disabled={!canGoPrev}
         onClick={() => goTo(currentPage - 1)}
-        className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-[var(--text-ink)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap shrink-0"
+        className="cursor-pointer rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-[var(--text-ink)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap shrink-0"
       >
         上一页
       </button>
@@ -96,7 +96,7 @@ export function PaginationBar({
               type="button"
               disabled={loading}
               onClick={() => goTo(1)}
-              className="font-mono-num min-w-[34px] cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-center text-[var(--text-ink)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] whitespace-nowrap shrink-0"
+              className="font-mono-num min-w-[34px] cursor-pointer rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-center text-[var(--text-ink)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] whitespace-nowrap shrink-0"
             >
               1
             </button>
@@ -117,7 +117,7 @@ export function PaginationBar({
                 disabled={loading}
                 aria-current={isActive ? 'page' : undefined}
                 onClick={() => goTo(pageNum)}
-                className={`font-mono-num min-w-[34px] cursor-pointer rounded-md border px-2.5 py-1.5 text-center transition-colors whitespace-nowrap shrink-0 ${
+                className={`font-mono-num min-w-[34px] cursor-pointer rounded-xl border px-2.5 py-1.5 text-center transition-colors whitespace-nowrap shrink-0 ${
                   isActive
                     ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] font-semibold text-[var(--accent-primary)]'
                     : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-ink)] hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]'
@@ -139,7 +139,7 @@ export function PaginationBar({
               type="button"
               disabled={loading}
               onClick={() => goTo(knownTotalPages)}
-              className="font-mono-num min-w-[34px] cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-center text-[var(--text-ink)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] whitespace-nowrap shrink-0"
+              className="font-mono-num min-w-[34px] cursor-pointer rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-center text-[var(--text-ink)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] whitespace-nowrap shrink-0"
             >
               {knownTotalPages}
             </button>
@@ -152,7 +152,7 @@ export function PaginationBar({
               type="button"
               disabled={loading}
               onClick={() => goTo(1)}
-              className="font-mono-num min-w-[34px] cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-center text-[var(--text-ink)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] whitespace-nowrap shrink-0"
+              className="font-mono-num min-w-[34px] cursor-pointer rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-center text-[var(--text-ink)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] whitespace-nowrap shrink-0"
             >
               1
             </button>
@@ -167,14 +167,14 @@ export function PaginationBar({
               type="button"
               disabled={loading}
               onClick={() => goTo(currentPage - 1)}
-              className="font-mono-num min-w-[34px] cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-center text-[var(--text-ink)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] whitespace-nowrap shrink-0"
+              className="font-mono-num min-w-[34px] cursor-pointer rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-center text-[var(--text-ink)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] whitespace-nowrap shrink-0"
             >
               {currentPage - 1}
             </button>
           )}
           <span
             aria-current="page"
-            className="font-mono-num min-w-[34px] rounded-md border border-[var(--accent-primary)] bg-[var(--accent-soft)] px-2.5 py-1.5 text-center font-semibold text-[var(--accent-primary)] whitespace-nowrap shrink-0"
+            className="font-mono-num min-w-[34px] rounded-xl border border-[var(--accent-primary)] bg-[var(--accent-soft)] px-2.5 py-1.5 text-center font-semibold text-[var(--accent-primary)] whitespace-nowrap shrink-0"
           >
             {currentPage}
           </span>
@@ -186,7 +186,7 @@ export function PaginationBar({
         type="button"
         disabled={!canGoNext}
         onClick={() => goTo(currentPage + 1)}
-        className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-[var(--text-ink)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap shrink-0"
+        className="cursor-pointer rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-[var(--text-ink)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap shrink-0"
       >
         下一页
       </button>
@@ -197,7 +197,7 @@ export function PaginationBar({
           type="button"
           disabled={!canGoLast}
           onClick={() => goTo(knownTotalPages)}
-          className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-[var(--text-ink)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap shrink-0"
+          className="cursor-pointer rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-[var(--text-ink)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap shrink-0"
         >
           末页
         </button>
@@ -206,7 +206,7 @@ export function PaginationBar({
       {/* 共 N 页 + 到第 [ ] 页 */}
       <form
         onSubmit={handleJumpSubmit}
-        className="font-mono-num flex items-center gap-1.5 pl-1 text-[var(--text-secondary)] whitespace-nowrap shrink-0"
+        className="font-mono-num flex max-w-full flex-wrap items-center justify-center gap-1.5 pl-1 text-[var(--text-secondary)]"
       >
         <span>
           {knownTotalPages !== undefined
@@ -222,13 +222,13 @@ export function PaginationBar({
           value={jumpInput}
           onChange={(e) => setJumpInput(e.target.value)}
           aria-label="跳转到指定页码"
-          className="font-mono-num h-7 w-12 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 text-center text-xs text-[var(--text-ink)] focus:border-[var(--accent-primary)] focus:outline-none"
+          className="font-mono-num h-7 w-12 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 text-center text-xs text-[var(--text-ink)] focus:border-[var(--accent-primary)] focus:outline-none"
         />
         <span>页</span>
         <button
           type="submit"
           disabled={loading || !jumpInput.trim()}
-          className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--text-ink)] hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap shrink-0"
+          className="cursor-pointer rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-ink)] hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap shrink-0"
         >
           跳转
         </button>

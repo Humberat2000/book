@@ -551,26 +551,23 @@ export function BookDetailModal({
                   {activeBook.title}
                 </h2>
                 <div className="font-mono-num flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-muted)]">
-                  <span>
-                    作者：
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onTriggerTagOrAuthor({
-                          kind: 'author',
-                          source: activeBook.source,
-                          sourceName: activeBook.sourceName,
-                          label: activeBook.author || '佚名',
-                          id: activeBook.authorId,
-                        })
-                      }
-                      className="cursor-pointer font-medium text-[var(--accent-primary)] underline-offset-2 hover:underline"
-                    >
-                      {activeBook.author || '佚名'}
-                    </button>
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onTriggerTagOrAuthor({
+                        kind: 'author',
+                        source: activeBook.source,
+                        sourceName: activeBook.sourceName,
+                        label: activeBook.author || '佚名',
+                        id: activeBook.authorId,
+                      })
+                    }
+                    className="cursor-pointer font-medium text-[var(--accent-primary)] underline-offset-2 hover:underline"
+                  >
+                    {activeBook.author || '佚名'}
+                  </button>
                   <span aria-hidden="true">·</span>
-                  <span>来源：{activeBook.sourceName}</span>
+                  <span>{activeBook.sourceName}</span>
                   {activeBook.category && (
                     <>
                       <span aria-hidden="true">·</span>
@@ -653,16 +650,8 @@ export function BookDetailModal({
                   </div>
                 )}
 
-                {detail?.authorOnlySupported && (
-                  <p className="inline-flex items-center gap-1.5 text-xs text-[var(--accent-primary)]">
-                    <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>已按正文章节与作者楼层智能分章，并自动过滤水楼、回复短评，附言并入章末</span>
-                  </p>
-                )}
-
                 {activeBook.tags.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs">
-                    <span className="text-[var(--text-muted)]">标签：</span>
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
                     {activeBook.tags.map((tag, idx) => (
                       <button
                         key={`${tag.name}-${idx}`}
@@ -716,7 +705,7 @@ export function BookDetailModal({
                           {supportsCloudFavorite && inCloudShelf
                             ? activeBook.source === 'pixiv' && bookmarkRestrict === 'hide'
                               ? '已私密收藏'
-                              : '已收藏（含云端）'
+                              : '已收藏'
                             : '已收藏至书架'}
                         </span>
                       </>
@@ -755,8 +744,8 @@ export function BookDetailModal({
                           ? '发送中...'
                           : activeBook.source === 'pixiv'
                             ? isLikedUpstream
-                              ? '已喜欢（Pixiv）'
-                              : '喜欢（同步原站）'
+                              ? '已喜欢'
+                              : '喜欢'
                             : effectiveLiked
                               ? '已喜欢'
                               : '喜欢'}
@@ -1008,7 +997,7 @@ export function BookDetailModal({
                       </div>
                     ) : (
                       <p className="text-xs text-[var(--text-muted)]">
-                        暂无加载到评论记录。
+                        暂无评论
                       </p>
                     )}
                   </section>

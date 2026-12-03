@@ -394,56 +394,48 @@ export function AggregatedHome({
   const recentReads = historyItems.filter((item) => item.lastChapterId).slice(0, 4);
 
   return (
-    <div className="mx-auto max-w-6xl space-y-10 px-4 py-8 sm:px-6">
+    <div className="mx-auto max-w-7xl min-w-0 space-y-8 px-3.5 py-5 sm:px-6 sm:py-8">
       {/* Hero & Cross-Site Search Focal Anchor */}
-      <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 sm:p-10">
-        <div className="max-w-3xl">
-          <p className="text-xs font-medium tracking-wider text-[var(--text-muted)]">
-            爱丽丝书屋 · M系镜像 · Pixiv 小说
-          </p>
-          <h1 className="font-serif-reading mt-2 text-2xl font-bold tracking-tight text-[var(--text-ink)] sm:text-4xl [text-wrap:balance]">
-            三站合璧，一处尽览万卷书墨
+      <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] sm:p-7">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h1 className="font-serif-reading text-xl font-bold tracking-tight text-[var(--text-ink)] sm:text-2xl">
+            三站聚合书库
           </h1>
-          <p className="mt-3 text-sm leading-relaxed text-[var(--text-secondary)] sm:text-base">
-            输入书名、作者或标签即可一次检索三个站点并将全部结果混排聚合；点击任意标签或作者名，也可即时按当前站筛选或跨三站搜索。
-          </p>
+          <span className="text-xs text-[var(--text-muted)]">爱丽丝书屋 · M系镜像 · Pixiv</span>
         </div>
 
-        <form onSubmit={handleSearch} className="mt-6 space-y-3">
-          <div className="flex flex-col gap-3 sm:flex-row">
-            <div className="relative flex-1">
-              <Search
-                className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]"
-                aria-hidden="true"
-              />
-              <input
-                ref={searchInputRef}
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="跨站搜索书名、作者、标签或关键词..."
-                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] py-3 pr-4 pl-10 text-sm text-[var(--text-ink)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus:outline-none"
-              />
-            </div>
-
+        <form onSubmit={handleSearch} className="mt-4 space-y-3">
+          <div className="flex h-11 min-w-0 items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] pl-4 pr-1.5 transition-colors focus-within:border-[var(--accent-primary)] sm:h-12">
+            <Search
+              className="h-4 w-4 shrink-0 text-[var(--text-muted)]"
+              aria-hidden="true"
+            />
+            <input
+              ref={searchInputRef}
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索书名、作者或标签..."
+              className="min-w-0 flex-1 bg-transparent text-sm text-[var(--text-ink)] placeholder:text-[var(--text-muted)] focus:outline-none"
+            />
             <button
               type="submit"
               disabled={searching || !query.trim()}
-              className="cursor-pointer rounded-lg bg-[var(--accent-primary)] px-6 py-3 text-sm font-medium text-white transition-colors duration-150 hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0 dark:text-slate-950"
+              className="h-8 cursor-pointer rounded-full bg-[var(--accent-primary)] px-4 text-xs font-medium text-white transition-colors duration-150 hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0 sm:h-9 sm:px-5 sm:text-sm dark:text-slate-950"
             >
-              {searching ? '正在并发检索...' : '全站搜索'}
+              {searching ? '检索中...' : '全站搜索'}
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1">
               {(() => {
                 const activeSource = searchGroups !== null ? resultSourceFilter : searchScope;
                 const siteDefs: Array<{ id: 'all' | SiteId; label: string }> = [
                   { id: 'all', label: '全部三站' },
                   { id: 'alicesw', label: '爱丽丝书屋' },
                   { id: 'chromaso', label: 'M系镜像' },
-                  { id: 'pixiv', label: 'Pixiv 小说' },
+                  { id: 'pixiv', label: 'Pixiv' },
                 ];
                 return siteDefs.map((opt) => {
                   let countSuffix = '';
@@ -455,7 +447,7 @@ export function AggregatedHome({
                       if (hasAllThree) {
                         countSuffix = ` (${totalLoadedAll}${
                           allHasMore && totalUpstreamAll > totalLoadedAll
-                            ? ` / ${allAnyEstimate ? '约' : ''}${totalUpstreamAll}`
+                            ? `/${allAnyEstimate ? '约' : ''}${totalUpstreamAll}`
                             : ''
                         })`;
                       }
@@ -467,7 +459,7 @@ export function AggregatedHome({
                           : g.challengeRequired && g.items.length === 0
                             ? '待验证'
                             : g.hasMore && (g.total ?? 0) > g.items.length
-                              ? `${g.items.length} / ${g.totalIsEstimate ? '约' : ''}${g.total}`
+                              ? `${g.items.length}/${g.totalIsEstimate ? '约' : ''}${g.total}`
                               : `${g.items.length}`;
                         countSuffix = ` (${countText})`;
                       }
@@ -479,10 +471,10 @@ export function AggregatedHome({
                       key={opt.id}
                       type="button"
                       onClick={() => handleUnifiedSourceSelect(opt.id)}
-                      className={`font-mono-num cursor-pointer rounded-md px-3 py-1 text-xs font-medium transition-colors duration-150 whitespace-nowrap ${
+                      className={`font-mono-num cursor-pointer rounded-lg px-2.5 py-1 text-xs font-medium transition-colors duration-150 whitespace-nowrap ${
                         isActive
-                          ? 'bg-[var(--accent-primary)] text-white dark:text-slate-950'
-                          : 'bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] hover:text-[var(--text-ink)]'
+                          ? 'bg-[var(--text-ink)] text-[var(--bg-canvas)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]'
                       }`}
                     >
                       {opt.label}
@@ -493,20 +485,20 @@ export function AggregatedHome({
               })()}
 
               {(searchScope === 'all' || searchScope === 'pixiv') && (
-                <div className="ml-1 inline-flex items-center gap-0.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-0.5 text-[11px]">
+                <div className="ml-1 inline-flex items-center gap-0.5 border-l border-[var(--border-hairline)] pl-2 text-[11px]">
                   <button
                     type="button"
                     onClick={() => {
                       setPixivWorkLang('all');
                       if (lastSearchedQuery) void executeSearch(lastSearchedQuery, searchScope, 'all');
                     }}
-                    className={`cursor-pointer rounded px-2 py-0.5 whitespace-nowrap ${
+                    className={`cursor-pointer rounded-md px-2 py-1 whitespace-nowrap ${
                       pixivWorkLang === 'all'
                         ? 'bg-[var(--bg-subtle)] font-medium text-[var(--text-ink)]'
                         : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
                     }`}
                   >
-                    Pixiv 全部语言
+                    Pixiv 全语言
                   </button>
                   <button
                     type="button"
@@ -514,13 +506,13 @@ export function AggregatedHome({
                       setPixivWorkLang('zh-cn');
                       if (lastSearchedQuery) void executeSearch(lastSearchedQuery, searchScope, 'zh-cn');
                     }}
-                    className={`cursor-pointer rounded px-2 py-0.5 whitespace-nowrap ${
+                    className={`cursor-pointer rounded-md px-2 py-1 whitespace-nowrap ${
                       pixivWorkLang === 'zh-cn'
                         ? 'bg-[var(--bg-subtle)] font-medium text-[var(--text-ink)]'
                         : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
                     }`}
                   >
-                    仅看中文
+                    仅中文
                   </button>
                 </div>
               )}
@@ -532,7 +524,7 @@ export function AggregatedHome({
                 onClick={clearSearch}
                 className="cursor-pointer text-xs font-medium text-[var(--accent-primary)] hover:underline whitespace-nowrap"
               >
-                清除搜索结果，返回书库导览
+                清除搜索
               </button>
             )}
           </div>
@@ -543,47 +535,43 @@ export function AggregatedHome({
       {searchGroups !== null && (
         <section aria-live="polite" className="space-y-5">
           <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-[var(--border-hairline)] pb-3">
-            <h2 className="font-serif-reading text-xl font-semibold text-[var(--text-ink)]">
-              “{lastSearchedQuery}” 的聚合检索结果
+            <h2 className="font-serif-reading text-lg font-semibold text-[var(--text-ink)] sm:text-xl">
+              “{lastSearchedQuery}” 检索结果
             </h2>
             <span className="font-mono-num text-xs text-[var(--text-muted)]">
               已加载 {scopedLoadedCount} 部
               {scopedHasMore || scopedUpstreamTotal > scopedLoadedCount
-                ? ` · 原站共匹配 ${scopedAnyEstimate ? '约 ' : ''}${scopedUpstreamTotal} 部`
-                : scopedLoadedCount > 0
-                  ? ' · 已加载全部结果'
-                  : ''}
+                ? ` / ${scopedAnyEstimate ? '约 ' : ''}${scopedUpstreamTotal} 部`
+                : ''}
             </span>
           </div>
 
           {/* Sort Controls */}
           {!searching && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs">
-              <div className="flex flex-wrap items-center gap-1">
-                <span className="mr-1 text-[var(--text-muted)]">混排排序：</span>
-                {(
-                  [
-                    { id: 'relevance', label: '综合交错' },
-                    { id: 'latest', label: '最近更新' },
-                    { id: 'favorites', label: '收藏热度' },
-                    { id: 'words', label: '字数最多' },
-                    { id: 'replies', label: '回复最多' },
-                  ] as const
-                ).map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => setSortBy(s.id)}
-                    className={`cursor-pointer rounded-md px-2.5 py-1 whitespace-nowrap ${
-                      sortBy === s.id
-                        ? 'bg-[var(--bg-subtle)] font-medium text-[var(--text-ink)]'
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
-                    }`}
-                  >
-                    {s.label}
-                  </button>
-                ))}
-              </div>
+            <div className="flex flex-wrap items-center gap-1 border-b border-[var(--border-hairline)] pb-2 text-xs">
+              <span className="mr-1.5 text-[var(--text-muted)]">排序</span>
+              {(
+                [
+                  { id: 'relevance', label: '综合' },
+                  { id: 'latest', label: '最新' },
+                  { id: 'favorites', label: '收藏' },
+                  { id: 'words', label: '字数' },
+                  { id: 'replies', label: '回复' },
+                ] as const
+              ).map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setSortBy(s.id)}
+                  className={`cursor-pointer rounded-lg px-2.5 py-1 whitespace-nowrap ${
+                    sortBy === s.id
+                      ? 'bg-[var(--text-ink)] font-medium text-[var(--bg-canvas)]'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]'
+                  }`}
+                >
+                  {s.label}
+                </button>
+              ))}
             </div>
           )}
 
@@ -596,11 +584,11 @@ export function AggregatedHome({
                   g.source === 'pixiv' && g.requiresLogin ? (
                     <div
                       key={g.source}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs"
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs"
                     >
                       <span className="text-[var(--text-secondary)]">
-                        <strong className="text-[var(--text-ink)]">Pixiv 小说：</strong>
-                        请先绑定 Pixiv 登录会话（支持 PC / 手机 PHPSESSID 或跨端同步口令），登录后即可纳入全站检索与解锁 R-18。
+                        <strong className="text-[var(--text-ink)]">Pixiv：</strong>
+                        需绑定 PHPSESSID 或跨端同步口令后方可检索
                       </span>
                       <button
                         type="button"
@@ -608,19 +596,19 @@ export function AggregatedHome({
                         className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 font-medium text-white hover:bg-[var(--accent-hover)] whitespace-nowrap shrink-0 dark:text-slate-950"
                       >
                         <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>绑定 Pixiv 登录</span>
+                        <span>绑定登录</span>
                       </button>
                     </div>
                   ) : (
                     <div
                       key={g.source}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs"
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs"
                     >
                       <div className="flex items-center gap-2 text-[var(--text-secondary)]">
                         <ShieldAlert className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" aria-hidden="true" />
                         <span>
                           <strong>{g.sourceName}：</strong>
-                          {g.error || '当前启用了 Cloudflare 人机验证，暂未纳入本次合并结果。'}（可在顶部「书源与账号」调整线路或登录凭证）
+                          {g.error || '当前需人机验证，请在「书源与账号」调整线路或凭证'}
                         </span>
                       </div>
                     </div>
@@ -630,21 +618,21 @@ export function AggregatedHome({
           )}
 
           {searching ? (
-            <div className="grid gap-4 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {Array.from({ length: 6 }).map((_, i) => (
                 <div
                   key={i}
-                  className="h-36 animate-pulse rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]"
+                  className="h-36 animate-pulse rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]"
                 />
               ))}
             </div>
           ) : mergedResults.length === 0 ? (
-            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 text-sm text-[var(--text-muted)]">
-              暂未检索到与“{lastSearchedQuery}”直接匹配的作品，您可以尝试更换简繁体关键词，或进入对应站点使用标签库筛选。
+            <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-8 text-center text-sm text-[var(--text-muted)]">
+              暂无与“{lastSearchedQuery}”匹配的作品，可尝试换词检索。
             </div>
           ) : (
             <>
-              <div className="grid gap-4 md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {mergedResults.map((book) => (
                   <BookCard
                     key={`${book.source}:${book.id}`}
@@ -722,10 +710,10 @@ export function AggregatedHome({
                 key={entry.key}
                 type="button"
                 onClick={() => onResumeReading(entry)}
-                className="flex cursor-pointer flex-col justify-between rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 text-left transition-colors duration-150 hover:border-[var(--accent-primary)]"
+                className="flex min-w-0 cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 text-left transition-colors duration-150 hover:border-[var(--accent-primary)]"
               >
-                <div>
-                  <p className="text-xs text-[var(--text-muted)]">
+                <div className="min-w-0">
+                  <p className="truncate text-xs text-[var(--text-muted)]">
                     {entry.book.sourceName} · {entry.book.author}
                   </p>
                   <h3 className="font-serif-reading mt-1 line-clamp-1 text-sm font-semibold text-[var(--text-ink)]">
@@ -748,10 +736,10 @@ export function AggregatedHome({
 
       {/* Live Feeds from the Three Sites */}
       {searchGroups === null && (
-        <section className="space-y-10">
+        <section className="space-y-9">
           <div className="flex items-center justify-between border-b border-[var(--border-hairline)] pb-3">
-            <h2 className="font-serif-reading text-xl font-semibold text-[var(--text-ink)]">
-              三站最新更新概览
+            <h2 className="font-serif-reading text-lg font-semibold text-[var(--text-ink)] sm:text-xl">
+              最新更新
             </h2>
             <button
               type="button"
@@ -760,7 +748,7 @@ export function AggregatedHome({
               className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-ink)]"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loadingFeeds ? 'animate-spin' : ''}`} aria-hidden="true" />
-              <span>刷新书源</span>
+              <span>刷新</span>
             </button>
           </div>
 
@@ -772,7 +760,7 @@ export function AggregatedHome({
               <div key={siteId} className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-baseline gap-2.5">
-                    <h3 className="font-serif-reading text-lg font-semibold text-[var(--text-ink)]">
+                    <h3 className="font-serif-reading text-base font-semibold text-[var(--text-ink)] sm:text-lg">
                       {siteLabel}
                     </h3>
                     {feed?.boardLabel && (
@@ -780,7 +768,7 @@ export function AggregatedHome({
                     )}
                   </div>
                   {siteId === 'pixiv' && pixivLoggedInUser && (
-                    <div className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5 text-[11px]">
+                    <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5 text-[11px]">
                       <button
                         type="button"
                         onClick={() => {
@@ -793,7 +781,7 @@ export function AggregatedHome({
                             : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
                         }`}
                       >
-                        全部语言
+                        全语言
                       </button>
                       <button
                         type="button"
@@ -807,53 +795,51 @@ export function AggregatedHome({
                             : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
                         }`}
                       >
-                        仅看中文
+                        仅中文
                       </button>
                     </div>
                   )}
                 </div>
 
                 {loadingFeeds && !feed ? (
-                  <div className="grid gap-4 md:grid-cols-2">
-                    {Array.from({ length: 4 }).map((_, idx) => (
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    {Array.from({ length: 6 }).map((_, idx) => (
                       <div
                         key={idx}
-                        className="h-36 animate-pulse rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]"
+                        className="h-36 animate-pulse rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]"
                       />
                     ))}
                   </div>
                 ) : siteId === 'pixiv' && (feed?.requiresLogin || feed?.challengeRequired) ? (
-                  <div className="flex flex-col justify-between gap-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 sm:flex-row sm:items-center">
-                    <div className="space-y-1">
+                  <div className="flex flex-col justify-between gap-3 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:flex-row sm:items-center sm:p-5">
+                    <div className="space-y-0.5">
                       <p className="text-sm font-medium text-[var(--text-ink)]">
-                        登录 Pixiv 后浏览与搜索 Pixiv 小说
+                        未绑定 Pixiv 登录
                       </p>
-                      <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-                        支持解锁 R-18 作品、关注作者更新、云端个人收藏及站内点赞评论；电脑与手机均可通过 PHPSESSID 或跨端同步口令绑定。
+                      <p className="text-xs text-[var(--text-muted)]">
+                        需绑定 Pixiv PHPSESSID 或跨端口令
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => onOpenSiteConfig('pixiv')}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-4 py-2 text-xs font-medium text-white transition-colors duration-150 hover:bg-[var(--accent-hover)] whitespace-nowrap shrink-0 dark:text-slate-950"
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--accent-primary)] px-4 py-2 text-xs font-medium text-white transition-colors duration-150 hover:bg-[var(--accent-hover)] whitespace-nowrap shrink-0 dark:text-slate-950"
                     >
                       <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>绑定 Pixiv 登录</span>
+                      <span>去绑定</span>
                     </button>
                   </div>
                 ) : feed?.challengeRequired ? (
-                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
-                    <div className="space-y-1">
-                      <p className="text-sm font-medium text-[var(--text-ink)]">
-                        {siteLabel} 当前启用了 Cloudflare 人机验证
-                      </p>
-                      <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-                        {feed.challengeMessage}（请点击顶部「书源与账号」配置凭证或切换线路）
-                      </p>
-                    </div>
+                  <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5">
+                    <p className="text-sm font-medium text-[var(--text-ink)]">
+                      {siteLabel} 需人机验证
+                    </p>
+                    <p className="mt-1 text-xs text-[var(--text-muted)]">
+                      {feed.challengeMessage}
+                    </p>
                   </div>
                 ) : feed?.items && feed.items.length > 0 ? (
-                  <div className="grid gap-4 md:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     {feed.items.slice(0, 6).map((book) => (
                       <BookCard
                         key={`${book.source}:${book.id}`}
@@ -866,8 +852,8 @@ export function AggregatedHome({
                     ))}
                   </div>
                 ) : (
-                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 text-sm text-[var(--text-muted)]">
-                    {feed?.error || `暂未获取到 ${siteLabel} 的列表数据，可进入对应板块或切换线路查看。`}
+                  <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 text-sm text-[var(--text-muted)]">
+                    {feed?.error || `暂无 ${siteLabel} 列表数据`}
                   </div>
                 )}
               </div>

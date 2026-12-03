@@ -127,7 +127,7 @@ export function AuthorProfileModal({
       >
         <div className="flex items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-5 py-4">
           <span className="text-xs font-medium text-[var(--text-muted)]">
-            {sourceName} · 创作者个人主页
+            {sourceName} · 作者主页
           </span>
           <button
             type="button"
@@ -302,9 +302,9 @@ export function AuthorProfileModal({
 
                   {pixivTab === 'novels' && (
                     profile.works.length === 0 ? (
-                      <p className="text-sm text-[var(--text-muted)]">该创作者暂无公开小说作品。</p>
+                      <p className="text-sm text-[var(--text-muted)]">暂无公开小说</p>
                     ) : (
-                      <div className="grid gap-4 md:grid-cols-2">
+                      <div className="grid gap-4 sm:grid-cols-2">
                         {profile.works.map((book) => (
                           <BookCard
                             key={`${book.source}:${book.id}`}
@@ -327,9 +327,9 @@ export function AuthorProfileModal({
 
                   {pixivTab === 'illusts' && (
                     illustCount === 0 ? (
-                      <p className="text-sm text-[var(--text-muted)]">该创作者暂无公开插画或漫画作品。</p>
+                      <p className="text-sm text-[var(--text-muted)]">暂无公开插画或漫画</p>
                     ) : (
-                      <div className="grid gap-4 md:grid-cols-2">
+                      <div className="grid gap-4 sm:grid-cols-2">
                         {(profile.illusts || []).map((book) => (
                           <BookCard
                             key={`${book.source}:illust:${book.id}`}
@@ -352,7 +352,7 @@ export function AuthorProfileModal({
 
                   {pixivTab === 'series' && (
                     seriesCount === 0 ? (
-                      <p className="text-sm text-[var(--text-muted)]">该创作者暂无公开连载系列。</p>
+                      <p className="text-sm text-[var(--text-muted)]">暂无公开连载系列</p>
                     ) : (
                       <div className="grid gap-3 sm:grid-cols-2">
                         {(profile.series || []).map((s) => (
@@ -399,10 +399,10 @@ export function AuthorProfileModal({
                 </div>
               ) : profile.works.length === 0 ? (
                 <p className="text-sm text-[var(--text-muted)]">
-                  该作者暂无公开作品记录。
+                  暂无公开作品
                 </p>
               ) : (
-                <div className="grid gap-4 md:grid-cols-2">
+                <div className="grid gap-4 sm:grid-cols-2">
                   {profile.works.map((book) => (
                     <BookCard
                       key={`${book.source}:${book.id}`}

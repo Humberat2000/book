@@ -18,6 +18,7 @@ import {
   Search,
   Send,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Tags,
   User,
@@ -44,6 +45,7 @@ import type {
 } from '../types/novel';
 import { BookCard } from './BookCard';
 import { PaginationBar } from './PaginationBar';
+import { ScrollableStrip } from './ScrollableStrip';
 import type { TagOrAuthorAction } from './TagActionPopover';
 
 interface SiteBrowserProps {
@@ -121,7 +123,7 @@ export function SiteBrowser({
   const [tagSuggestions, setTagSuggestions] = useState<BookTag[]>([]);
   const [showTagSuggestions, setShowTagSuggestions] = useState(false);
   const [showPixivAdvanced, setShowPixivAdvanced] = useState(false);
-  const [showHotTags, setShowHotTags] = useState(false);
+  const [showFiltersDrawer, setShowFiltersDrawer] = useState(false);
   const [customMinWords, setCustomMinWords] = useState(filterState.tlt ? String(filterState.tlt) : '');
   const [customMaxWords, setCustomMaxWords] = useState(filterState.tgt ? String(filterState.tgt) : '');
   const [customScd, setCustomScd] = useState(filterState.scd || '');
@@ -168,6 +170,7 @@ export function SiteBrowser({
   const [pixivHistoryFilter, setPixivHistoryFilter] = useState<'all' | 'novel' | 'illust'>('all');
 
   // Full Tag Catalog Drawer / Panel state
+  const [expandCategories, setExpandCategories] = useState(false);
   const [showFullTags, setShowFullTags] = useState(false);
   const [tagSearchInput, setTagSearchInput] = useState('');
   const [tagSort, setTagSort] = useState<'count' | 'newest' | 'name'>('count');
@@ -239,10 +242,11 @@ export function SiteBrowser({
     setIframeKey((k) => k + 1);
   }, [site, initialOriginalPath]);
 
-  // Reset full tags panel when switching sites
+  // Reset filters drawer & tags panel when switching sites
   useEffect(() => {
+    setExpandCategories(false);
     setShowFullTags(false);
-    setShowHotTags(false);
+    setShowFiltersDrawer(false);
     setTagSearchInput('');
     setTagLangFilter('all');
     setTagCatalog([]);
@@ -965,7 +969,7 @@ export function SiteBrowser({
               </button>
             </div>
 
-            <form onSubmit={handleAddressSubmit} className="flex min-w-[200px] flex-1 items-center gap-2">
+            <form onSubmit={handleAddressSubmit} className="flex min-w-0 w-full flex-1 items-center gap-2 sm:w-auto sm:min-w-[200px]">
               <span className="hidden text-xs font-medium text-[var(--text-muted)] sm:inline whitespace-nowrap">
                 {activeOrigin}
               </span>
@@ -1001,22 +1005,24 @@ export function SiteBrowser({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 overflow-x-auto border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs">
-            <span className="text-[var(--text-muted)] whitespace-nowrap">原站直达：</span>
-            {quickShortcuts.map((sc) => (
-              <button
-                key={sc.path}
-                type="button"
-                onClick={() => {
-                  setProxyPath(sc.path);
-                  setAddressInput(sc.path);
-                  setIframeKey((k) => k + 1);
-                }}
-                className="cursor-pointer rounded px-2 py-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)] whitespace-nowrap"
-              >
-                {sc.label}
-              </button>
-            ))}
+          <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs">
+            <span className="shrink-0 text-[var(--text-muted)] whitespace-nowrap">原站直达</span>
+            <ScrollableStrip wrapOnDesktop className="min-w-0 flex-1">
+              {quickShortcuts.map((sc) => (
+                <button
+                  key={sc.path}
+                  type="button"
+                  onClick={() => {
+                    setProxyPath(sc.path);
+                    setAddressInput(sc.path);
+                    setIframeKey((k) => k + 1);
+                  }}
+                  className="cursor-pointer rounded-md px-2 py-1 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)] whitespace-nowrap shrink-0"
+                >
+                  {sc.label}
+                </button>
+              ))}
+            </ScrollableStrip>
           </div>
 
           <iframe
@@ -1043,41 +1049,33 @@ export function SiteBrowser({
 
   if (pixivRequiresLogin) {
     return (
-      <div className="mx-auto max-w-4xl space-y-6 px-4 py-8 sm:px-6">
-        <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 sm:p-8 space-y-6">
-          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border-hairline)] pb-5">
-            <div className="space-y-1.5">
-              <p className="text-xs font-medium tracking-wider text-[var(--accent-primary)]">
-                PIXIV 读者空间 · 需登录访问
-              </p>
-              <h1 className="font-serif-reading text-2xl font-bold text-[var(--text-ink)]">
-                登录 Pixiv 账号后开启完整小说与漫画书库
-              </h1>
-              <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
-                根据您的设置，Pixiv 板块需登录真实 Pixiv 会话后加载内容，从而完整解锁 R-18 限制级作品、关注新作动态（小说/插画漫画双栏）、追更系列列表、云端收藏标签与站内原生评论互动。
-              </p>
-            </div>
+      <div className="mx-auto max-w-4xl space-y-6 px-3.5 py-6 sm:px-6 sm:py-8">
+        <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] sm:p-8 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
+            <h1 className="font-serif-reading text-xl font-bold text-[var(--text-ink)] sm:text-2xl">
+              登录 Pixiv 后访问
+            </h1>
             <button
               type="button"
               onClick={() => onOpenSiteConfig('pixiv')}
-              className="cursor-pointer rounded-lg bg-[var(--accent-primary)] px-5 py-2.5 text-xs font-medium text-white transition-colors hover:bg-[var(--accent-hover)] whitespace-nowrap shrink-0 dark:text-slate-950"
+              className="cursor-pointer rounded-xl bg-[var(--accent-primary)] px-5 py-2.5 text-xs font-medium text-white transition-colors hover:bg-[var(--accent-hover)] whitespace-nowrap shrink-0 dark:text-slate-950"
             >
-              绑定 Pixiv PHPSESSID（含手机/电脑教程）
+              绑定 PHPSESSID（含教程）
             </button>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 space-y-2">
-              <h2 className="text-sm font-semibold text-[var(--text-ink)]">方法一：粘贴 PHPSESSID 登录</h2>
+              <h2 className="text-sm font-semibold text-[var(--text-ink)]">方法一：粘贴 PHPSESSID</h2>
               <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-                Pixiv 官方登录页设有强人机验证，无法由服务器代输密码。电脑（F12）或手机浏览器（Via / X浏览器 / 狐猴 / iOS Alook）登录 pixiv.net 后复制一次 PHPSESSID 粘贴到「书源与账号」即可立即验证生效。
+                电脑（F12）或手机浏览器（Via / X浏览器 / 狐猴 / iOS Alook）登录 pixiv.net 后，复制 PHPSESSID 粘贴到「书源与账号」即可生效。
               </p>
               <button
                 type="button"
                 onClick={() => onOpenSiteConfig('pixiv')}
                 className="cursor-pointer text-xs font-medium text-[var(--accent-primary)] hover:underline"
               >
-                打开详细教程与绑定窗口 →
+                打开详细教程 →
               </button>
             </div>
 
@@ -1085,9 +1083,9 @@ export function SiteBrowser({
               onSubmit={handleRedeemPairingCode}
               className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 space-y-2.5"
             >
-              <h2 className="text-sm font-semibold text-[var(--text-ink)]">方法二：输入 6 位跨端同步口令</h2>
+              <h2 className="text-sm font-semibold text-[var(--text-ink)]">方法二：6 位跨端同步口令</h2>
               <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-                若已在电脑端完成绑定，可在电脑「书源与账号」生成 6 位一次性口令，在此直接同步登录态至手机端（无需在手机提取 Cookie）：
+                在已登录的电脑端「书源与账号」生成 6 位口令，在此输入即可同步至当前设备：
               </p>
               <div className="flex items-center gap-2">
                 <input
@@ -1096,14 +1094,14 @@ export function SiteBrowser({
                   value={pairCodeInput}
                   onChange={(e) => setPairCodeInput(e.target.value.toUpperCase())}
                   placeholder="输入 6 位口令，如 8K4M2P"
-                  className="font-mono-num w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs uppercase text-[var(--text-ink)] focus:border-[var(--accent-primary)] focus:outline-none"
+                  className="font-mono-num w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs uppercase text-[var(--text-ink)] focus:border-[var(--accent-primary)] focus:outline-none"
                 />
                 <button
                   type="submit"
                   disabled={redeemingPair || pairCodeInput.trim().length < 4}
-                  className="cursor-pointer rounded-lg bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-white disabled:opacity-50 whitespace-nowrap shrink-0 dark:text-slate-950"
+                  className="cursor-pointer rounded-xl bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-white disabled:opacity-50 whitespace-nowrap shrink-0 dark:text-slate-950"
                 >
-                  {redeemingPair ? '同步中...' : '立即同步'}
+                  {redeemingPair ? '同步中...' : '同步'}
                 </button>
               </div>
               {pairNotice && (
@@ -1151,57 +1149,54 @@ export function SiteBrowser({
     };
 
     return (
-      <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
-          <div>
-            <h1 className="font-serif-reading text-2xl font-bold text-[var(--text-ink)]">
-              Pixiv · 关注更新
+      <div className="mx-auto max-w-7xl min-w-0 space-y-5 px-3.5 py-5 sm:px-6 sm:py-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-1">
+          <div className="flex min-w-0 items-center gap-4">
+            <h1 className="font-serif-reading pb-2 text-xl font-bold text-[var(--text-ink)] whitespace-nowrap sm:text-2xl">
+              关注更新
             </h1>
-            <p className="mt-1 text-xs text-[var(--text-muted)]">
-              展示您已关注作者的小说、插画·漫画作品及关注者名单
-            </p>
-          </div>
-        </div>
-
-        {/* Dual Column + Users Sub-navigation */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { id: 'novels', label: '小说', icon: BookOpen },
-                { id: 'illusts', label: '插画·漫画', icon: Image },
-                { id: 'users', label: '关注者', icon: Users },
-              ] as const
-            ).map((tab) => {
-              const Icon = tab.icon;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    setPixivFollowingSubTab(tab.id);
-                    setPixivFollowingPage(1);
-                  }}
-                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    pixivFollowingSubTab === tab.id
-                      ? 'bg-[var(--accent-primary)] text-white dark:text-slate-950'
-                      : 'border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-ink)]'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
+            <div className="flex items-center gap-3">
+              {(
+                [
+                  { id: 'novels', label: '小说', icon: BookOpen },
+                  { id: 'illusts', label: '插画·漫画', icon: Image },
+                  { id: 'users', label: '关注者', icon: Users },
+                ] as const
+              ).map((tab) => {
+                const Icon = tab.icon;
+                const active = pixivFollowingSubTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setPixivFollowingSubTab(tab.id);
+                      setPixivFollowingPage(1);
+                    }}
+                    className={`relative inline-flex cursor-pointer items-center gap-1.5 px-1 pb-2.5 pt-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 sm:text-sm ${
+                      active
+                        ? 'font-semibold text-[var(--text-ink)]'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{tab.label}</span>
+                    {active && (
+                      <span aria-hidden="true" className="absolute inset-x-0 bottom-0 h-0.5 bg-[var(--accent-primary)]" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {pixivFollowingSubTab === 'users' && (
-            <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5 text-xs">
+            <div className="mb-1.5 inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5 text-xs">
               {(
                 [
                   { id: 'show', label: '公开关注' },
                   { id: 'hide', label: '悄悄关注' },
-                  { id: 'followers', label: '关注我的粉丝' },
+                  { id: 'followers', label: '粉丝' },
                 ] as const
               ).map((ut) => (
                 <button
@@ -1213,7 +1208,7 @@ export function SiteBrowser({
                   }}
                   className={`cursor-pointer rounded-md px-2.5 py-1 font-medium whitespace-nowrap ${
                     pixivUsersTab === ut.id
-                      ? 'bg-[var(--accent-primary)] text-white dark:text-slate-950'
+                      ? 'bg-[var(--text-ink)] text-[var(--bg-canvas)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-ink)]'
                   }`}
                 >
@@ -1226,24 +1221,24 @@ export function SiteBrowser({
 
         {pixivFollowingSubTab === 'users' ? (
           loadingPixivUsers ? (
-            <div className="grid gap-4 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {Array.from({ length: 6 }).map((_, i) => (
-                <div key={i} className="h-36 animate-pulse rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]" />
+                <div key={i} className="h-36 animate-pulse rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]" />
               ))}
             </div>
           ) : !pixivUsersData?.users?.length ? (
-            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 text-sm text-[var(--text-muted)]">
-              {pixivUsersData?.message || '当前关注分组下暂无用户记录。'}
+            <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 text-sm text-[var(--text-muted)]">
+              {pixivUsersData?.message || '暂无用户记录'}
             </div>
           ) : (
             <>
-              <div className="grid gap-4 md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {pixivUsersData.users.map((u) => (
                   <article
                     key={u.userId}
-                    className="flex flex-col justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4"
+                    className="flex min-w-0 flex-col justify-between gap-3 overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)]"
                   >
-                    <div className="flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
                       <button
                         type="button"
                         onClick={() => onOpenAuthorProfile('pixiv', u.userId, u.userName)}
@@ -1354,34 +1349,34 @@ export function SiteBrowser({
             </>
           )
         ) : loading ? (
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {Array.from({ length: 6 }).map((_, i) => (
-              <div key={i} className="h-36 animate-pulse rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]" />
+              <div key={i} className="h-36 animate-pulse rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]" />
             ))}
           </div>
         ) : !data?.items?.length ? (
-          <div className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 text-sm text-[var(--text-muted)]">
-            <p>{data?.emptyHint || '暂无已关注作者的近期作品，您可切换另一栏位，或前往发现书库关注更多作者。'}</p>
+          <div className="space-y-3 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 text-sm text-[var(--text-muted)]">
+            <p>{data?.emptyHint || '暂无关注更新'}</p>
             <div className="flex flex-wrap gap-2 text-xs">
               <button
                 type="button"
                 onClick={() => setPixivFollowingSubTab(pixivFollowingSubTab === 'novels' ? 'illusts' : 'novels')}
-                className="cursor-pointer rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 font-medium text-[var(--text-ink)]"
+                className="cursor-pointer rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 font-medium text-[var(--text-ink)]"
               >
-                切换至「{pixivFollowingSubTab === 'novels' ? '插画·漫画' : '小说'}」
+                切换「{pixivFollowingSubTab === 'novels' ? '插画·漫画' : '小说'}」
               </button>
               <button
                 type="button"
                 onClick={() => onUpdateFilter({ board: 'discover', page: 1 })}
-                className="cursor-pointer rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 font-medium text-white dark:text-slate-950"
+                className="cursor-pointer rounded-xl bg-[var(--accent-primary)] px-3 py-1.5 font-medium text-white dark:text-slate-950"
               >
-                前往发现书库关注更多作者
+                去发现书库
               </button>
             </div>
           </div>
         ) : (
           <>
-            <div className="grid gap-4 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {data.items.map((book) => (
                 <BookCard
                   key={`${book.source}:${book.id}`}
@@ -1445,73 +1440,70 @@ export function SiteBrowser({
     };
 
     return (
-      <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
-          <div>
-            <h1 className="font-serif-reading text-2xl font-bold text-[var(--text-ink)]">
-              Pixiv · 追更列表
-            </h1>
-            <p className="mt-1 text-xs text-[var(--text-muted)]">
-              同步 Pixiv 原站已追更的连载小说系列与连载漫画系列，可直接阅读最新话、从头阅读或进入系列目录
-            </p>
+      <div className="mx-auto max-w-7xl min-w-0 space-y-5 px-3.5 py-5 sm:px-6 sm:py-6">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-1">
+          <h1 className="font-serif-reading pb-2 text-xl font-bold text-[var(--text-ink)] sm:text-2xl">
+            追更列表
+          </h1>
+          <div className="flex items-center gap-3">
+            {(
+              [
+                { id: 'novel', label: '小说系列', icon: BookOpen },
+                { id: 'manga', label: '连载漫画', icon: Image },
+              ] as const
+            ).map((t) => {
+              const Icon = t.icon;
+              const active = pixivWatchType === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    setPixivWatchType(t.id);
+                    setPixivWatchPage(1);
+                  }}
+                  className={`relative inline-flex cursor-pointer items-center gap-1.5 px-1 pb-2.5 pt-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 sm:text-sm ${
+                    active
+                      ? 'font-semibold text-[var(--text-ink)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t.label}</span>
+                  {active && (
+                    <span aria-hidden="true" className="absolute inset-x-0 bottom-0 h-0.5 bg-[var(--accent-primary)]" />
+                  )}
+                </button>
+              );
+            })}
           </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { id: 'novel', label: '追更小说系列', icon: BookOpen },
-              { id: 'manga', label: '追更连载漫画', icon: Image },
-            ] as const
-          ).map((t) => {
-            const Icon = t.icon;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => {
-                  setPixivWatchType(t.id);
-                  setPixivWatchPage(1);
-                }}
-                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  pixivWatchType === t.id
-                    ? 'bg-[var(--accent-primary)] text-white dark:text-slate-950'
-                    : 'border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-ink)]'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{t.label}</span>
-              </button>
-            );
-          })}
         </div>
 
         {loadingPixivWatch ? (
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {Array.from({ length: 6 }).map((_, i) => (
-              <div key={i} className="h-32 animate-pulse rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]" />
+              <div key={i} className="h-32 animate-pulse rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]" />
             ))}
           </div>
         ) : !pixivWatchData?.items?.length ? (
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 text-sm text-[var(--text-muted)]">
-            {pixivWatchData?.message ||
-              `您的「${pixivWatchType === 'novel' ? '追更小说系列' : '追更连载漫画'}」目前为空，可在阅读小说或浏览漫画系列时点击「追更系列」。`}
+          <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 text-sm text-[var(--text-muted)]">
+            {pixivWatchData?.message || '暂无追更系列'}
           </div>
         ) : (
           <>
-            <div className="grid gap-4 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {pixivWatchData.items.map((item) => {
                 const key = `${item.workType}:${item.id}`;
                 return (
                   <article
                     key={key}
-                    className="flex gap-3.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 transition-colors hover:border-[var(--accent-primary)]"
+                    className="flex min-w-0 gap-3.5 overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] transition-colors hover:border-[var(--accent-primary)]"
                   >
                     {item.coverUrl && (
                       <button
                         type="button"
                         onClick={() => onOpenSeries?.(item.workType, item.id)}
-                        className="h-24 w-18 shrink-0 cursor-pointer overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)]"
+                        className="h-24 w-[72px] shrink-0 cursor-pointer overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)]"
                       >
                         <img
                           src={item.coverUrl}
@@ -1659,19 +1651,14 @@ export function SiteBrowser({
     });
 
     return (
-      <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
-          <div>
-            <h1 className="font-serif-reading flex items-center gap-2 text-2xl font-bold text-[var(--text-ink)]">
-              <Clock className="h-5 w-5 text-[var(--accent-primary)]" aria-hidden="true" />
-              <span>Pixiv · 浏览足迹</span>
-            </h1>
-            <p className="mt-1 text-xs text-[var(--text-muted)]">
-              汇总站内阅读与看图记录；若您是 Pixiv Premium 会员，将自动同步官方云端浏览历史
-            </p>
-          </div>
+      <div className="mx-auto max-w-7xl min-w-0 space-y-5 px-3.5 py-5 sm:px-6 sm:py-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-3">
+          <h1 className="font-serif-reading flex items-center gap-2 text-xl font-bold text-[var(--text-ink)] sm:text-2xl">
+            <Clock className="h-5 w-5 text-[var(--accent-primary)]" aria-hidden="true" />
+            <span>Pixiv · 浏览足迹</span>
+          </h1>
 
-          <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5 text-xs">
+          <div className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5 text-xs">
             {(
               [
                 { id: 'all', label: `全部 (${mergedHistory.length})` },
@@ -1683,7 +1670,7 @@ export function SiteBrowser({
                 key={opt.id}
                 type="button"
                 onClick={() => setPixivHistoryFilter(opt.id)}
-                className={`cursor-pointer rounded-md px-2.5 py-1 font-medium whitespace-nowrap ${
+                className={`cursor-pointer rounded-lg px-2.5 py-1 font-medium whitespace-nowrap ${
                   pixivHistoryFilter === opt.id
                     ? 'bg-[var(--accent-primary)] text-white dark:text-slate-950'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-ink)]'
@@ -1695,25 +1682,24 @@ export function SiteBrowser({
           </div>
         </div>
 
-        {(pixivHistoryRequiresPremium || pixivHistoryMessage) && (
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-3 text-xs text-[var(--text-secondary)]">
-            {pixivHistoryMessage ||
-              'Pixiv 官方云端浏览历史仅向 Pixiv Premium 会员开放，当前已自动展示您在墨韵三阁中的 Pixiv 阅读与看图足迹。'}
+        {(pixivHistoryRequiresPremium || pixivHistoryMessage) && pixivHistoryMessage && (
+          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-2.5 text-xs text-[var(--text-secondary)]">
+            {pixivHistoryMessage}
           </div>
         )}
 
         {loadingPixivHistory && mergedHistory.length === 0 ? (
-          <div className="grid gap-4 md:grid-cols-2">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <div key={i} className="h-32 animate-pulse rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]" />
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="h-32 animate-pulse rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]" />
             ))}
           </div>
         ) : filteredHistory.length === 0 ? (
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 text-sm text-[var(--text-muted)]">
-            暂无 Pixiv 浏览足迹。您在站内打开过的小说或插画·漫画都会自动记录在此。
+          <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 text-sm text-[var(--text-muted)]">
+            暂无 Pixiv 浏览足迹
           </div>
         ) : (
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {filteredHistory.map((book) => (
               <BookCard
                 key={`${book.workType || 'novel'}:${book.id}`}
@@ -1737,149 +1723,149 @@ export function SiteBrowser({
     const activeLang = filterState.workLang || 'all';
 
     return (
-      <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
-          <div>
-            <h1 className="font-serif-reading text-2xl font-bold text-[var(--text-ink)]">
-              Pixiv · 排行榜单（{pixivRankWorkType === 'novel' ? '小说' : '插画·漫画'}）
+      <div className="mx-auto max-w-7xl min-w-0 space-y-5 px-3.5 py-5 sm:px-6 sm:py-6">
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h1 className="font-serif-reading text-xl font-bold text-[var(--text-ink)] sm:text-2xl">
+              排行榜
             </h1>
-            <p className="mt-1 text-xs text-[var(--text-muted)]">
-              支持小说与插画·漫画双榜单切换，涵盖日榜、周榜、月榜、新人榜及男女向榜单，并可一键切换 R-18 榜
-            </p>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5">
-              {(
-                [
-                  { id: 'novel', label: '小说排行榜' },
-                  { id: 'illust', label: '插画·漫画排行榜' },
-                ] as const
-              ).map((wt) => (
-                <button
-                  key={wt.id}
-                  type="button"
-                  onClick={() => {
-                    setPixivRankPage(1);
-                    setPixivRankWorkType(wt.id);
-                  }}
-                  className={`cursor-pointer rounded-md px-2.5 py-1 font-medium whitespace-nowrap ${
-                    pixivRankWorkType === wt.id
-                      ? 'bg-[var(--accent-primary)] text-white dark:text-slate-950'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-ink)]'
-                  }`}
-                >
-                  {wt.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5">
-              {(
-                [
-                  { id: 'all', label: '全年龄' },
-                  { id: 'r18', label: 'R-18 榜' },
-                ] as const
-              ).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => {
-                    setPixivRankPage(1);
-                    onUpdateFilter({ ageMode: m.id });
-                  }}
-                  className={`cursor-pointer rounded-md px-2.5 py-1 font-medium whitespace-nowrap ${
-                    (m.id === 'r18' ? activeAge === 'r18' : activeAge !== 'r18')
-                      ? 'bg-[var(--accent-primary)] text-white dark:text-slate-950'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-ink)]'
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
-
-            {pixivRankWorkType === 'novel' && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5">
                 {(
                   [
-                    { id: 'all', label: '全部语言' },
-                    { id: 'zh-cn', label: '仅看中文' },
+                    { id: 'novel', label: '小说' },
+                    { id: 'illust', label: '插画·漫画' },
                   ] as const
-                ).map((l) => (
+                ).map((wt) => (
                   <button
-                    key={l.id}
+                    key={wt.id}
                     type="button"
-                    onClick={() => onUpdateFilter({ workLang: l.id })}
+                    onClick={() => {
+                      setPixivRankPage(1);
+                      setPixivRankWorkType(wt.id);
+                    }}
                     className={`cursor-pointer rounded-md px-2.5 py-1 font-medium whitespace-nowrap ${
-                      activeLang === l.id
-                        ? 'bg-[var(--bg-subtle)] text-[var(--text-ink)]'
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
+                      pixivRankWorkType === wt.id
+                        ? 'bg-[var(--text-ink)] text-[var(--bg-canvas)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-ink)]'
                     }`}
                   >
-                    {l.label}
+                    {wt.label}
                   </button>
                 ))}
               </div>
-            )}
-          </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { id: 'daily', label: '今日榜单' },
-              { id: 'weekly', label: '本周榜单' },
-              { id: 'monthly', label: '本月榜单' },
-              { id: 'rookie', label: '新人榜单' },
-              { id: 'male', label: '男性向热门' },
-              { id: 'female', label: '女性向热门' },
-            ] as const
-          ).map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => {
-                setPixivRankPage(1);
-                setPixivRankMode(t.id);
-              }}
-              className={`cursor-pointer rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                pixivRankMode === t.id
-                  ? 'bg-[var(--accent-primary)] text-white dark:text-slate-950'
-                  : 'border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-ink)]'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+              <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5">
+                {(
+                  [
+                    { id: 'all', label: '全年龄' },
+                    { id: 'r18', label: 'R-18' },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      setPixivRankPage(1);
+                      onUpdateFilter({ ageMode: m.id });
+                    }}
+                    className={`cursor-pointer rounded-md px-2.5 py-1 font-medium whitespace-nowrap ${
+                      (m.id === 'r18' ? activeAge === 'r18' : activeAge !== 'r18')
+                        ? 'bg-[var(--text-ink)] text-[var(--bg-canvas)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-ink)]'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+
+              {pixivRankWorkType === 'novel' && (
+                <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5">
+                  {(
+                    [
+                      { id: 'all', label: '全语言' },
+                      { id: 'zh-cn', label: '仅中文' },
+                    ] as const
+                  ).map((l) => (
+                    <button
+                      key={l.id}
+                      type="button"
+                      onClick={() => onUpdateFilter({ workLang: l.id })}
+                      className={`cursor-pointer rounded-md px-2.5 py-1 font-medium whitespace-nowrap ${
+                        activeLang === l.id
+                          ? 'bg-[var(--bg-subtle)] font-semibold text-[var(--text-ink)]'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
+                      }`}
+                    >
+                      {l.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <ScrollableStrip wrapOnDesktop className="border-b border-[var(--border-hairline)]">
+            {(
+              [
+                { id: 'daily', label: '日榜' },
+                { id: 'weekly', label: '周榜' },
+                { id: 'monthly', label: '月榜' },
+                { id: 'rookie', label: '新人' },
+                { id: 'male', label: '男性向' },
+                { id: 'female', label: '女性向' },
+              ] as const
+            ).map((t) => {
+              const active = pixivRankMode === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    setPixivRankPage(1);
+                    setPixivRankMode(t.id);
+                  }}
+                  className={`relative cursor-pointer px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 sm:text-sm ${
+                    active
+                      ? 'font-semibold text-[var(--accent-primary)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
+                  }`}
+                >
+                  {t.label}
+                  {active && (
+                    <span aria-hidden="true" className="absolute inset-x-1 bottom-0 h-0.5 bg-[var(--accent-primary)]" />
+                  )}
+                </button>
+              );
+            })}
+          </ScrollableStrip>
         </div>
 
         {loadingRankings ? (
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {Array.from({ length: 6 }).map((_, i) => (
-              <div key={i} className="h-36 animate-pulse rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]" />
+              <div key={i} className="h-36 animate-pulse rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]" />
             ))}
           </div>
         ) : rankBooks.length === 0 ? (
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 text-sm text-[var(--text-muted)]">
-            {rankingData?.message || '当前筛选条件下暂无榜单作品（若开启了「仅看中文」，本页可能无中文上榜作品，可切换为「全部语言」或翻至下一页）。'}
+          <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 text-sm text-[var(--text-muted)]">
+            {rankingData?.message || '暂无榜单作品'}
           </div>
         ) : (
           <>
-            <div className="grid gap-4 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {rankBooks.map((book, idx) => (
-                <div key={`${book.workType || 'novel'}:${book.id}`} className="relative">
-                  <span className="font-mono-num mb-1 block text-xs font-semibold text-[var(--accent-primary)]">
-                    No.{(pixivRankPage - 1) * 50 + idx + 1}
-                  </span>
-                  <BookCard
-                    book={book}
-                    inBookshelf={isInBookshelf(book.source, book.id)}
-                    onOpenBook={onOpenBook}
-                    onToggleBookshelf={onToggleBookshelf}
-                    onTriggerTagOrAuthor={onTriggerTagOrAuthor}
-                  />
-                </div>
+                <BookCard
+                  key={`${book.workType || 'novel'}:${book.id}`}
+                  book={book}
+                  rank={(pixivRankPage - 1) * 50 + idx + 1}
+                  inBookshelf={isInBookshelf(book.source, book.id)}
+                  onOpenBook={onOpenBook}
+                  onToggleBookshelf={onToggleBookshelf}
+                  onTriggerTagOrAuthor={onTriggerTagOrAuthor}
+                />
               ))}
             </div>
 
@@ -1906,22 +1892,13 @@ export function SiteBrowser({
     const supportedPeriods = rankingData?.supportedPeriods;
     const activeAppliedPeriod = rankingData?.appliedPeriod || rankingPeriod;
     return (
-      <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
-          <div>
-            <h1 className="font-serif-reading text-2xl font-bold text-[var(--text-ink)]">
-              爱丽丝书屋 · 排行榜单
+      <div className="mx-auto max-w-7xl min-w-0 space-y-5 px-3.5 py-5 sm:px-6 sm:py-6">
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h1 className="font-serif-reading text-xl font-bold text-[var(--text-ink)] sm:text-2xl">
+              排行榜
             </h1>
-            <p className="mt-1 text-xs text-[var(--text-muted)]">
-              {supportedPeriods && supportedPeriods.length === 0
-                ? '当前榜单按作品总字数全周期排序，不区分日/周/月周期'
-                : supportedPeriods && supportedPeriods.length === 1
-                  ? '当前榜单按原站月度口碑周期统计，点击作者可查看完整作品集'
-                  : '作品榜单与好评作者榜，按原站实际支持周期切换，点击作者可查看完整作品集'}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1 rounded-lg bg-[var(--bg-subtle)] p-1">
+            <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5 text-xs">
               {(
                 [
                   { id: 'day', label: '日榜' },
@@ -1940,11 +1917,10 @@ export function SiteBrowser({
                     key={p.id}
                     type="button"
                     disabled={!isSupported}
-                    title={isSupported ? `查看${p.label}` : '当前榜单原站未开放该统计周期'}
                     onClick={() => setRankingPeriod(p.id)}
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                    className={`rounded-md px-2.5 py-1 font-medium whitespace-nowrap ${
                       isActive
-                        ? 'bg-[var(--bg-elevated)] text-[var(--text-ink)] shadow-xs'
+                        ? 'bg-[var(--text-ink)] text-[var(--bg-canvas)]'
                         : isSupported
                           ? 'cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-ink)]'
                           : 'cursor-not-allowed text-[var(--text-muted)] opacity-35'
@@ -1956,36 +1932,42 @@ export function SiteBrowser({
               })}
             </div>
           </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {[
-            { id: 'hot', label: '热度榜' },
-            { id: 'rising', label: '飙升榜' },
-            { id: 'new_hot', label: '新书榜' },
-            { id: 'favorites', label: '收藏榜' },
-            { id: 'words', label: '字数榜' },
-            { id: 'quality', label: '口碑榜' },
-          ].map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setRankingTab(t.id)}
-              className={`cursor-pointer rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors ${
-                rankingTab === t.id
-                  ? 'bg-[var(--accent-primary)] text-white dark:text-slate-950'
-                  : 'border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-ink)]'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+          <ScrollableStrip wrapOnDesktop className="border-b border-[var(--border-hairline)]">
+            {[
+              { id: 'hot', label: '热度榜' },
+              { id: 'rising', label: '飙升榜' },
+              { id: 'new_hot', label: '新书榜' },
+              { id: 'favorites', label: '收藏榜' },
+              { id: 'words', label: '字数榜' },
+              { id: 'quality', label: '口碑榜' },
+            ].map((t) => {
+              const active = rankingTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setRankingTab(t.id)}
+                  className={`relative cursor-pointer px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 sm:text-sm ${
+                    active
+                      ? 'font-semibold text-[var(--accent-primary)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
+                  }`}
+                >
+                  {t.label}
+                  {active && (
+                    <span aria-hidden="true" className="absolute inset-x-1 bottom-0 h-0.5 bg-[var(--accent-primary)]" />
+                  )}
+                </button>
+              );
+            })}
+          </ScrollableStrip>
         </div>
 
         {loadingRankings ? (
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {Array.from({ length: 6 }).map((_, i) => (
-              <div key={i} className="h-36 animate-pulse rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]" />
+              <div key={i} className="h-36 animate-pulse rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]" />
             ))}
           </div>
         ) : (
@@ -1993,9 +1975,9 @@ export function SiteBrowser({
             {authors.length > 0 && (
               <section className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <h2 className="font-serif-reading inline-flex items-center gap-1.5 text-base font-semibold text-[var(--text-ink)]">
+                  <h2 className="font-serif-reading inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--text-ink)] sm:text-base">
                     <Award className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
-                    <span>人气作者榜（共 {authors.length} 位）</span>
+                    <span>作者榜 · {authors.length}</span>
                   </h2>
                   {authors.length > 8 && (
                     <button
@@ -2003,32 +1985,35 @@ export function SiteBrowser({
                       onClick={() => setShowAllAuthors((v) => !v)}
                       className="cursor-pointer text-xs font-medium text-[var(--accent-primary)] hover:underline"
                     >
-                      {showAllAuthors ? '收起至前 8 名' : `展开全部 ${authors.length} 位作者`}
+                      {showAllAuthors ? '收起' : `查看全部 ${authors.length} 位`}
                     </button>
                   )}
                 </div>
-                <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-4">
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3 lg:grid-cols-4">
                   {displayedAuthors.map((author) => (
                     <button
                       key={author.id}
                       type="button"
                       onClick={() => onOpenAuthorProfile('alicesw', author.id, author.name)}
-                      className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3 text-left transition-colors hover:border-[var(--accent-primary)]"
+                      className="flex min-w-0 cursor-pointer items-center gap-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2.5 text-left shadow-[var(--shadow-card)] transition-colors hover:border-[var(--accent-primary)] sm:p-3"
                     >
-                      <span className="font-mono-num w-5 shrink-0 text-center text-xs font-bold text-[var(--accent-primary)]">
-                        {author.rank}
+                      <span
+                        className={`font-mono-num w-5 shrink-0 text-center text-xs font-bold ${
+                          author.rank <= 3 ? 'text-[var(--accent-primary)]' : 'text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {String(author.rank).padStart(2, '0')}
                       </span>
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[var(--bg-subtle)]">
                         {author.avatarUrl ? (
                           <img src={author.avatarUrl} alt={author.name} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
                         ) : (
                           <User className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
                         )}
                       </div>
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-medium text-[var(--text-ink)]">{author.name}</p>
-                        <p className="truncate text-[11px] text-[var(--text-muted)]">查看作品集</p>
-                      </div>
+                      <p className="min-w-0 truncate text-xs font-medium text-[var(--text-ink)] sm:text-sm">
+                        {author.name}
+                      </p>
                     </button>
                   ))}
                 </div>
@@ -2036,23 +2021,20 @@ export function SiteBrowser({
             )}
 
             <section className="space-y-3">
-              <h2 className="font-serif-reading text-base font-semibold text-[var(--text-ink)]">
-                作品榜单（前 {rankingData?.books.length || 0} 名）
+              <h2 className="font-serif-reading text-sm font-semibold text-[var(--text-ink)] sm:text-base">
+                作品榜 · {rankingData?.books.length || 0}
               </h2>
-              <div className="grid gap-4 md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {(rankingData?.books || []).map((book, idx) => (
-                  <div key={book.id} className="relative">
-                    <span className="font-mono-num mb-1 block text-xs font-semibold text-[var(--accent-primary)]">
-                      No.{idx + 1}
-                    </span>
-                    <BookCard
-                      book={book}
-                      inBookshelf={isInBookshelf(book.source, book.id)}
-                      onOpenBook={onOpenBook}
-                      onToggleBookshelf={onToggleBookshelf}
-                      onTriggerTagOrAuthor={onTriggerTagOrAuthor}
-                    />
-                  </div>
+                  <BookCard
+                    key={book.id}
+                    book={book}
+                    rank={idx + 1}
+                    inBookshelf={isInBookshelf(book.source, book.id)}
+                    onOpenBook={onOpenBook}
+                    onToggleBookshelf={onToggleBookshelf}
+                    onTriggerTagOrAuthor={onTriggerTagOrAuthor}
+                  />
                 ))}
               </div>
               {rankingData?.hasMore && (
@@ -2061,9 +2043,9 @@ export function SiteBrowser({
                     type="button"
                     disabled={loadingMoreRankings}
                     onClick={() => void handleLoadMoreRankings()}
-                    className="cursor-pointer rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-5 py-2 text-xs font-medium text-[var(--accent-primary)] hover:border-[var(--accent-primary)] disabled:opacity-50"
+                    className="cursor-pointer rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-5 py-2 text-xs font-medium text-[var(--accent-primary)] hover:border-[var(--accent-primary)] disabled:opacity-50"
                   >
-                    {loadingMoreRankings ? '加载中...' : '加载更多榜单作品'}
+                    {loadingMoreRankings ? '加载中...' : '加载更多'}
                   </button>
                 </div>
               )}
@@ -2077,14 +2059,11 @@ export function SiteBrowser({
   // ==================== ALICESW COMMUNITY TAB ====================
   if (site === 'alicesw' && filterState.board === 'community') {
     return (
-      <div className="mx-auto max-w-4xl space-y-6 px-4 py-6 sm:px-6">
+      <div className="mx-auto max-w-4xl space-y-6 px-3.5 py-5 sm:px-6 sm:py-6">
         <div className="border-b border-[var(--border-hairline)] pb-3">
-          <h1 className="font-serif-reading text-2xl font-bold text-[var(--text-ink)]">
+          <h1 className="font-serif-reading text-xl font-bold text-[var(--text-ink)] sm:text-2xl">
             爱丽丝书屋 · 动态广场
           </h1>
-          <p className="mt-1 text-xs text-[var(--text-muted)]">
-            浏览书友动态与推书心得，支持原生点赞互动与发帖分享
-          </p>
         </div>
 
         {/* Native Post Form */}
@@ -2236,13 +2215,13 @@ export function SiteBrowser({
   // ==================== ALICESW AUTHOR CENTER & CLOUD BOOKSHELF ====================
   if (site === 'alicesw' && filterState.board === 'author_center') {
     return (
-      <div className="mx-auto max-w-4xl space-y-8 px-4 py-6 sm:px-6">
+      <div className="mx-auto max-w-4xl space-y-6 px-3.5 py-5 sm:px-6 sm:py-6">
         <div className="border-b border-[var(--border-hairline)] pb-3">
-          <h1 className="font-serif-reading text-2xl font-bold text-[var(--text-ink)]">
-            爱丽丝书屋 · 原生创作中心与云端书架
+          <h1 className="font-serif-reading text-xl font-bold text-[var(--text-ink)] sm:text-2xl">
+            爱丽丝书屋 · 创作中心
           </h1>
           <p className="mt-1 text-xs text-[var(--text-muted)]">
-            在顶部「书源与账号」登录后，可直接在原生界面创建新作品或选择名下作品发布新章节
+            需在「书源与账号」登录后使用
           </p>
         </div>
 
@@ -2424,34 +2403,24 @@ export function SiteBrowser({
   const chromasoMinWordsOn = chromasoEffectiveMinWords >= 1000;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-3">
-        <div>
-          <h1 className="font-serif-reading text-2xl font-bold text-[var(--text-ink)]">
-            {data?.sourceName || (site === 'alicesw' ? '爱丽丝书屋' : site === 'chromaso' ? 'M系镜像' : 'Pixiv 小说')}
-          </h1>
-          <p className="font-mono-num mt-1 text-xs text-[var(--text-muted)]">
-            {data?.boardLabel || '正在加载书库目录...'} · 第 {filterState.page} 页
-            {data?.totalPages ? ` / 共 ${data.totalPages} 页` : ''}
-            {typeof data?.total === 'number'
-              ? data.totalIsEstimate
-                ? ` · 约 ${data.total.toLocaleString()} 部`
-                : ` · 共 ${data.total.toLocaleString()} 部`
-              : ''}
-            {typeof data?.upstreamTotal === 'number' &&
-            typeof data?.total === 'number' &&
-            data.upstreamTotal > data.total
-              ? `（原站共 ${data.upstreamTotal.toLocaleString()} 部，单次检索上限 ${data.capLimit || 400} 部）`
-              : ''}
-            {site === 'chromaso' && typeof data?.filteredOutCount === 'number' && data.filteredOutCount > 0
-              ? ` · 本页已屏蔽 ${data.filteredOutCount} 篇千字以下短帖`
-              : ''}
-          </p>
-        </div>
+    <div className="mx-auto max-w-7xl min-w-0 space-y-4 px-3.5 py-4 sm:px-6 sm:py-6">
+      <div className="space-y-3 border-b border-[var(--border-hairline)] pb-3.5">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+            <h1 className="font-serif-reading text-xl font-bold text-[var(--text-ink)] sm:text-2xl">
+              {data?.sourceName || (site === 'alicesw' ? '爱丽丝书屋' : site === 'chromaso' ? 'M系镜像' : 'Pixiv')}
+            </h1>
+            <span className="font-mono-num text-xs text-[var(--text-muted)]">
+              {data?.boardLabel || '加载中'} · {filterState.page}
+              {data?.totalPages ? `/${data.totalPages} 页` : ' 页'}
+              {typeof data?.total === 'number'
+                ? ` · ${data.totalIsEstimate ? '约 ' : ''}${data.total.toLocaleString()} 部`
+                : ''}
+            </span>
+          </div>
 
-        {site === 'pixiv' && (
-          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-            <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5 text-xs">
+          {site === 'pixiv' && (
+            <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5 text-xs shrink-0">
               {(
                 [
                   { id: 'novel', label: '小说' },
@@ -2472,7 +2441,7 @@ export function SiteBrowser({
                   }
                   className={`cursor-pointer rounded-md px-2.5 py-1 font-medium whitespace-nowrap ${
                     pixivWorkType === wt.id
-                      ? 'bg-[var(--accent-primary)] text-white dark:text-slate-950'
+                      ? 'bg-[var(--text-ink)] text-[var(--bg-canvas)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-ink)]'
                   }`}
                 >
@@ -2480,8 +2449,12 @@ export function SiteBrowser({
                 </button>
               ))}
             </div>
+          )}
+        </div>
 
-            <div ref={pixivSearchBoxRef} className="relative flex-1 sm:w-72">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {site === 'pixiv' && (
+            <div ref={pixivSearchBoxRef} className="relative min-w-[200px] flex-1">
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -2497,42 +2470,32 @@ export function SiteBrowser({
                     page: 1,
                   });
                 }}
-                className="flex items-center gap-2"
+                className="flex h-10 min-w-0 items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] pl-3.5 pr-1 shadow-xs transition-colors focus-within:border-[var(--accent-primary)]"
               >
-                <div className="relative flex-1">
-                  <Search
-                    className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="text"
-                    value={pixivSearchDraft}
-                    onFocus={() => {
-                      if (tagSuggestions.length > 0) setShowTagSuggestions(true);
-                    }}
-                    onChange={(e) => {
-                      setPixivSearchDraft(e.target.value);
-                      setShowTagSuggestions(true);
-                    }}
-                    placeholder={
-                      pixivWorkType === 'illust'
-                        ? '搜 Pixiv 插画/漫画标签、作品名...'
-                        : '搜 Pixiv 小说关键词、CP、标签...'
-                    }
-                    className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] py-1.5 pr-3 pl-8 text-xs leading-snug text-[var(--text-ink)] focus:border-[var(--accent-primary)] focus:outline-none"
-                  />
-                </div>
+                <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                <input
+                  type="text"
+                  value={pixivSearchDraft}
+                  onFocus={() => {
+                    if (tagSuggestions.length > 0) setShowTagSuggestions(true);
+                  }}
+                  onChange={(e) => {
+                    setPixivSearchDraft(e.target.value);
+                    setShowTagSuggestions(true);
+                  }}
+                  placeholder={pixivWorkType === 'illust' ? '搜插画、作者或标签...' : '搜关键词、CP、标签...'}
+                  className="min-w-0 flex-1 bg-transparent text-xs leading-snug text-[var(--text-ink)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                />
                 <button
                   type="submit"
-                  className="cursor-pointer rounded-lg bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)] whitespace-nowrap shrink-0 dark:text-slate-950"
+                  className="h-8 cursor-pointer rounded-full bg-[var(--accent-primary)] px-4 text-xs font-medium text-white hover:bg-[var(--accent-hover)] whitespace-nowrap shrink-0 dark:text-slate-950"
                 >
                   搜索
                 </button>
               </form>
 
               {showTagSuggestions && tagSuggestions.length > 0 && (
-                <div className="absolute right-0 left-0 z-30 mt-1 max-h-60 overflow-y-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1.5 shadow-lg">
-                  <p className="px-2 py-1 text-[11px] text-[var(--text-muted)]">标签联想推荐（点击按标签检索）：</p>
+                <div className="absolute right-0 left-0 z-30 mt-1.5 max-h-60 overflow-y-auto rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1.5 shadow-lg">
                   {tagSuggestions.map((s) => (
                     <button
                       key={`${s.id || s.name}`}
@@ -2556,7 +2519,7 @@ export function SiteBrowser({
                       <span>#{s.name}</span>
                       <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
                         {typeof s.usageCount === 'number' && s.usageCount > 0
-                          ? `${s.usageCount.toLocaleString()} 部`
+                          ? `${s.usageCount.toLocaleString()}`
                           : s.id && s.id !== s.name
                             ? s.id
                             : ''}
@@ -2566,95 +2529,106 @@ export function SiteBrowser({
                 </div>
               )}
             </div>
-          </div>
-        )}
+          )}
 
-        {site === 'alicesw' && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const kw = siteSearchDraft.trim();
-              onUpdateFilter({
-                board: 'library',
-                q: kw || undefined,
-                categoryId: undefined,
-                categoryName: undefined,
-                tagId: undefined,
-                tagName: undefined,
-                tagMatchMode: undefined,
-                page: 1,
-              });
-            }}
-            className="flex w-full items-center gap-2 sm:w-80"
-          >
-            <div className="relative flex-1">
-              <Search
-                className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
-                aria-hidden="true"
-              />
-              <input
-                type="text"
-                value={siteSearchDraft}
-                onChange={(e) => setSiteSearchDraft(e.target.value)}
-                placeholder="搜爱丽丝书名、作者、标签（支持简繁）..."
-                className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] py-1.5 pr-3 pl-8 text-xs leading-snug text-[var(--text-ink)] focus:border-[var(--accent-primary)] focus:outline-none"
-              />
-            </div>
-            <button
-              type="submit"
-              className="cursor-pointer rounded-lg bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)] whitespace-nowrap shrink-0 dark:text-slate-950"
-            >
-              搜索
-            </button>
-          </form>
-        )}
-
-        {site === 'chromaso' && (
-          <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
+          {site === 'alicesw' && (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 const kw = siteSearchDraft.trim();
                 onUpdateFilter({
+                  board: 'library',
                   q: kw || undefined,
+                  categoryId: undefined,
+                  categoryName: undefined,
                   tagId: undefined,
                   tagName: undefined,
-                  minWords: kw ? 0 : filterState.minWords,
+                  tagMatchMode: undefined,
                   page: 1,
                 });
               }}
-              className="flex flex-1 items-center gap-2 sm:w-72 sm:flex-initial"
+              className="flex h-10 min-w-[200px] flex-1 items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] pl-3.5 pr-1 shadow-xs transition-colors focus-within:border-[var(--accent-primary)]"
             >
-              <div className="relative flex-1">
-                <Search
-                  className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
-                  aria-hidden="true"
-                />
-                <input
-                  type="text"
-                  value={siteSearchDraft}
-                  onChange={(e) => setSiteSearchDraft(e.target.value)}
-                  placeholder="搜 M系镜像关键词、标签（支持简繁）..."
-                  className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] py-1.5 pr-3 pl-8 text-xs leading-snug text-[var(--text-ink)] focus:border-[var(--accent-primary)] focus:outline-none"
-                />
-              </div>
+              <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+              <input
+                type="text"
+                value={siteSearchDraft}
+                onChange={(e) => setSiteSearchDraft(e.target.value)}
+                placeholder="搜书名、作者或标签..."
+                className="min-w-0 flex-1 bg-transparent text-xs leading-snug text-[var(--text-ink)] placeholder:text-[var(--text-muted)] focus:outline-none"
+              />
               <button
                 type="submit"
-                className="cursor-pointer rounded-lg bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)] whitespace-nowrap shrink-0 dark:text-slate-950"
+                className="h-8 cursor-pointer rounded-full bg-[var(--accent-primary)] px-4 text-xs font-medium text-white hover:bg-[var(--accent-hover)] whitespace-nowrap shrink-0 dark:text-slate-950"
               >
                 搜索
               </button>
             </form>
+          )}
+
+          {site === 'chromaso' && (
+            <>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const kw = siteSearchDraft.trim();
+                  onUpdateFilter({
+                    q: kw || undefined,
+                    tagId: undefined,
+                    tagName: undefined,
+                    minWords: kw ? 0 : filterState.minWords,
+                    page: 1,
+                  });
+                }}
+                className="flex h-10 min-w-[180px] flex-1 items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] pl-3.5 pr-1 shadow-xs transition-colors focus-within:border-[var(--accent-primary)]"
+              >
+                <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                <input
+                  type="text"
+                  value={siteSearchDraft}
+                  onChange={(e) => setSiteSearchDraft(e.target.value)}
+                  placeholder="搜关键词或标签..."
+                  className="min-w-0 flex-1 bg-transparent text-xs leading-snug text-[var(--text-ink)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="h-8 cursor-pointer rounded-full bg-[var(--accent-primary)] px-4 text-xs font-medium text-white hover:bg-[var(--accent-hover)] whitespace-nowrap shrink-0 dark:text-slate-950"
+                >
+                  搜索
+                </button>
+              </form>
+              <button
+                type="button"
+                onClick={() => setShowNewThreadForm((v) => !v)}
+                className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 text-xs font-medium text-[var(--text-ink)] hover:border-[var(--accent-primary)] whitespace-nowrap shrink-0"
+              >
+                <PenTool className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{showNewThreadForm ? '收起' : '发新帖'}</span>
+              </button>
+            </>
+          )}
+
+          {meta && (
             <button
               type="button"
-              onClick={() => setShowNewThreadForm((v) => !v)}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] hover:border-[var(--accent-primary)] whitespace-nowrap shrink-0"
+              onClick={() => setShowFiltersDrawer((v) => !v)}
+              className={`inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                showFiltersDrawer || hasActiveFilters
+                  ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                  : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-ink)] hover:border-[var(--accent-primary)]'
+              }`}
             >
-              <PenTool className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{showNewThreadForm ? '收起发帖框' : '发表新主题'}</span>
+              <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="sm:hidden">筛选</span>
+              <span className="hidden sm:inline">筛选与标签</span>
+              {showFiltersDrawer ? (
+                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {/* Chromaso Native New Thread Form */}
@@ -2709,144 +2683,165 @@ export function SiteBrowser({
         </form>
       )}
 
-      {/* Multi-Dimensional Filter Panel + Full Tag Catalog Drawer */}
+      {/* Accessible Category / Board / Topic Strip (Wraps cleanly on desktop; arrow-scrollable & expandable on mobile) */}
       {meta && (
-        <div className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 text-xs">
-          {/* Unified Row 1: Category / Board / Topic + Pixiv Curated Feed */}
-          {site === 'alicesw' && meta.categories.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="mr-1 font-medium text-[var(--text-muted)]">分类：</span>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateFilter({
-                    categoryId: undefined,
-                    categoryName: undefined,
-                    tagId: undefined,
-                    tagName: undefined,
-                    searchMode: undefined,
-                    page: 1,
-                  })
-                }
-                className={`cursor-pointer rounded px-2 py-1 transition-colors whitespace-nowrap ${
-                  !filterState.categoryId
-                    ? 'bg-[var(--accent-primary)] font-medium text-white dark:text-slate-950'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
-                }`}
-              >
-                全部
-              </button>
-              {meta.categories.map((cat) => (
+        <div className="flex w-full min-w-0 items-start gap-2 text-xs">
+          <ScrollableStrip wrapOnDesktop expanded={expandCategories} className="min-w-0 flex-1">
+            {site === 'alicesw' && meta.categories.length > 0 && (
+              <>
                 <button
-                  key={cat.id}
                   type="button"
                   onClick={() =>
                     onUpdateFilter({
-                      categoryId: filterState.categoryId === cat.id ? undefined : cat.id,
-                      categoryName: filterState.categoryId === cat.id ? undefined : cat.name,
+                      categoryId: undefined,
+                      categoryName: undefined,
                       tagId: undefined,
                       tagName: undefined,
-                      tagMatchMode: undefined,
                       searchMode: undefined,
                       page: 1,
                     })
                   }
-                  className={`cursor-pointer rounded px-2 py-1 transition-colors whitespace-nowrap ${
-                    filterState.categoryId === cat.id
-                      ? 'bg-[var(--accent-primary)] font-medium text-white dark:text-slate-950'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
+                  className={`cursor-pointer rounded-lg px-2.5 py-1.5 font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    !filterState.categoryId
+                      ? 'bg-[var(--text-ink)] text-[var(--bg-canvas)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]'
                   }`}
                 >
-                  {cat.name}
+                  全部分类
                 </button>
-              ))}
-            </div>
-          )}
-
-          {site === 'chromaso' && meta.categories.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="mr-1 font-medium text-[var(--text-muted)]">版块：</span>
-              {(filterState.tagName || filterState.q) && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateFilter({
-                      searchScope: 'all',
-                      page: 1,
-                    })
-                  }
-                  className={`cursor-pointer rounded px-2 py-1 transition-colors whitespace-nowrap ${
-                    (filterState.searchScope || 'all') === 'all'
-                      ? 'bg-[var(--accent-primary)] font-medium text-white dark:text-slate-950'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
-                  }`}
-                >
-                  全站范围
-                </button>
-              )}
-              {meta.categories.map((cat) => {
-                const hasQueryOrTag = Boolean(filterState.tagName || filterState.q);
-                const isSelected = hasQueryOrTag
-                  ? filterState.searchScope === 'board' && filterState.board === cat.id
-                  : filterState.board === cat.id;
-                return (
+                {meta.categories.map((cat) => (
                   <button
                     key={cat.id}
                     type="button"
-                    onClick={() => {
-                      if (hasQueryOrTag) {
-                        onUpdateFilter({
-                          board: cat.id,
-                          searchScope: isSelected ? 'all' : 'board',
-                          page: 1,
-                        });
-                      } else {
-                        onUpdateFilter({
-                          board: cat.id,
-                          searchScope: undefined,
-                          page: 1,
-                        });
-                      }
-                    }}
-                    className={`cursor-pointer rounded px-2 py-1 transition-colors whitespace-nowrap ${
-                      isSelected
-                        ? 'bg-[var(--accent-primary)] font-medium text-white dark:text-slate-950'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
-                    }`}
-                  >
-                    {cat.name}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {site === 'pixiv' && (
-            <div className="space-y-2.5">
-              {pixivWorkType !== 'illust' && meta.categories.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="mr-1 font-medium text-[var(--text-muted)]">题材：</span>
-                  <button
-                    type="button"
                     onClick={() =>
                       onUpdateFilter({
-                        categoryId: undefined,
-                        categoryName: undefined,
+                        categoryId: filterState.categoryId === cat.id ? undefined : cat.id,
+                        categoryName: filterState.categoryId === cat.id ? undefined : cat.name,
                         tagId: undefined,
                         tagName: undefined,
+                        tagMatchMode: undefined,
                         searchMode: undefined,
                         page: 1,
                       })
                     }
-                    className={`cursor-pointer rounded px-2 py-1 transition-colors whitespace-nowrap ${
-                      !filterState.categoryId && pixivDiscoverFeed === 'catalog'
-                        ? 'bg-[var(--accent-primary)] font-medium text-white dark:text-slate-950'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
+                    className={`cursor-pointer rounded-lg px-2.5 py-1.5 font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      filterState.categoryId === cat.id
+                        ? 'bg-[var(--text-ink)] text-[var(--bg-canvas)]'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]'
                     }`}
                   >
-                    全部
+                    {cat.name}
                   </button>
-                  {meta.categories.map((cat) => (
+                ))}
+              </>
+            )}
+
+            {site === 'chromaso' && meta.categories.length > 0 && (
+              <>
+                {(filterState.tagName || filterState.q) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateFilter({
+                        searchScope: 'all',
+                        page: 1,
+                      })
+                    }
+                    className={`cursor-pointer rounded-lg px-2.5 py-1.5 font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      (filterState.searchScope || 'all') === 'all'
+                        ? 'bg-[var(--text-ink)] text-[var(--bg-canvas)]'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]'
+                    }`}
+                  >
+                    全站范围
+                  </button>
+                )}
+                {meta.categories.map((cat) => {
+                  const hasQueryOrTag = Boolean(filterState.tagName || filterState.q);
+                  const isSelected = hasQueryOrTag
+                    ? filterState.searchScope === 'board' && filterState.board === cat.id
+                    : filterState.board === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => {
+                        if (hasQueryOrTag) {
+                          onUpdateFilter({
+                            board: cat.id,
+                            searchScope: isSelected ? 'all' : 'board',
+                            page: 1,
+                          });
+                        } else {
+                          onUpdateFilter({
+                            board: cat.id,
+                            searchScope: undefined,
+                            page: 1,
+                          });
+                        }
+                      }}
+                      className={`cursor-pointer rounded-lg px-2.5 py-1.5 font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        isSelected
+                          ? 'bg-[var(--text-ink)] text-[var(--bg-canvas)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]'
+                      }`}
+                    >
+                      {cat.name}
+                    </button>
+                  );
+                })}
+              </>
+            )}
+
+            {site === 'pixiv' && (
+              <>
+                {(
+                  [
+                    { id: 'catalog', label: '全部书库' },
+                    { id: 'new', label: '新作' },
+                    { id: 'recommend', label: '推荐' },
+                    { id: 'featured', label: '精选' },
+                  ] as const
+                ).map((feedOpt) => {
+                  const isActive = pixivDiscoverFeed === feedOpt.id && !filterState.categoryId;
+                  return (
+                    <button
+                      key={feedOpt.id}
+                      type="button"
+                      onClick={() => {
+                        if (feedOpt.id === 'catalog') {
+                          onUpdateFilter({
+                            discoverFeed: 'catalog',
+                            categoryId: undefined,
+                            categoryName: undefined,
+                            page: 1,
+                          });
+                        } else {
+                          onUpdateFilter({
+                            board: 'discover',
+                            discoverFeed: feedOpt.id,
+                            categoryId: undefined,
+                            categoryName: undefined,
+                            tagId: undefined,
+                            tagName: undefined,
+                            q: undefined,
+                            searchMode: undefined,
+                            page: 1,
+                          });
+                        }
+                      }}
+                      className={`cursor-pointer rounded-lg px-2.5 py-1.5 font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        isActive
+                          ? 'bg-[var(--text-ink)] text-[var(--bg-canvas)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]'
+                      }`}
+                    >
+                      {feedOpt.label}
+                    </button>
+                  );
+                })}
+                {pixivWorkType !== 'illust' &&
+                  meta.categories.map((cat) => (
                     <button
                       key={cat.id}
                       type="button"
@@ -2862,89 +2857,53 @@ export function SiteBrowser({
                           page: 1,
                         })
                       }
-                      className={`cursor-pointer rounded px-2 py-1 transition-colors whitespace-nowrap ${
+                      className={`cursor-pointer rounded-lg px-2.5 py-1.5 font-medium transition-colors whitespace-nowrap shrink-0 ${
                         filterState.categoryId === cat.id
-                          ? 'bg-[var(--accent-primary)] font-medium text-white dark:text-slate-950'
-                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
+                          ? 'bg-[var(--text-ink)] text-[var(--bg-canvas)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]'
                       }`}
                     >
                       {cat.name}
                     </button>
                   ))}
-                </div>
+              </>
+            )}
+          </ScrollableStrip>
+
+          {((site === 'alicesw' && meta.categories.length > 6) ||
+            (site === 'pixiv' && pixivWorkType !== 'illust' && meta.categories.length > 4)) && (
+            <button
+              type="button"
+              onClick={() => setExpandCategories((v) => !v)}
+              aria-label={expandCategories ? '收起分类' : '展开全部分类'}
+              className="mt-0.5 inline-flex h-7 shrink-0 cursor-pointer items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-ink)] md:hidden"
+            >
+              <span>{expandCategories ? '收起' : '全部'}</span>
+              {expandCategories ? (
+                <ChevronUp className="h-3 w-3" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-3 w-3" aria-hidden="true" />
               )}
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="mr-1 font-medium text-[var(--text-muted)]">专栏：</span>
-                {(
-                  [
-                    { id: 'catalog', label: '全部书库（可翻页）' },
-                    { id: 'new', label: '大家的新作' },
-                    { id: 'recommend', label: '今日推荐' },
-                    { id: 'featured', label: '编辑精选' },
-                  ] as const
-                ).map((feedOpt) => {
-                  const isActive = pixivDiscoverFeed === feedOpt.id;
-                  return (
-                    <button
-                      key={feedOpt.id}
-                      type="button"
-                      onClick={() => {
-                        if (feedOpt.id === 'catalog') {
-                          onUpdateFilter({ discoverFeed: 'catalog', page: 1 });
-                        } else {
-                          onUpdateFilter({
-                            board: 'discover',
-                            discoverFeed: feedOpt.id,
-                            categoryId: undefined,
-                            categoryName: undefined,
-                            tagId: undefined,
-                            tagName: undefined,
-                            q: undefined,
-                            searchMode: undefined,
-                            page: 1,
-                          });
-                        }
-                      }}
-                      className={`cursor-pointer rounded px-2 py-1 transition-colors whitespace-nowrap ${
-                        isActive
-                          ? 'bg-[var(--accent-primary)] font-medium text-white dark:text-slate-950'
-                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
-                      }`}
-                    >
-                      {feedOpt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            </button>
           )}
+        </div>
+      )}
 
-          {/* Hot Clickable Tags (collapsed by default) + Full Tag Library Trigger */}
-          {meta.hotTags.length > 0 && (
-            <div className="space-y-2 border-t border-[var(--border-hairline)] pt-2.5">
+      {/* Unified Collapsible Filter & Tag Drawer */}
+      {meta && showFiltersDrawer && (
+        <div className="space-y-3 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 text-xs shadow-[var(--shadow-card)]">
+          {/* Unified Tag Browser (Hot Tags + Full Searchable Catalog in One Place) */}
+          {(meta.hotTags.length > 0 || meta.totalTagCount > 0) && (
+            <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowHotTags((v) => !v)}
-                    className="inline-flex cursor-pointer items-center gap-1 font-medium text-[var(--text-secondary)] hover:text-[var(--text-ink)] whitespace-nowrap"
-                  >
-                    <span>{showHotTags ? '收起常用标签' : '展开常用标签'}</span>
-                    <span className="text-[var(--text-muted)]">
-                      （已收录 {meta.totalTagCount.toLocaleString()} 个）
-                    </span>
-                    {showHotTags ? (
-                      <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                    ) : (
-                      <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                    )}
-                  </button>
-                  {!showHotTags && filterState.tagName && (
-                    <span className="rounded bg-[var(--accent-primary)] px-2 py-0.5 text-[11px] font-medium text-white dark:text-slate-950">
-                      当前标签：#{filterState.tagName}
-                    </span>
-                  )}
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex items-center gap-1 font-medium text-[var(--text-ink)]">
+                    <Tags className="h-3.5 w-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
+                    <span>标签</span>
+                  </span>
+                  <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
+                    ({meta.totalTagCount.toLocaleString()})
+                  </span>
                 </div>
 
                 <button
@@ -2952,14 +2911,7 @@ export function SiteBrowser({
                   onClick={() => setShowFullTags((v) => !v)}
                   className="inline-flex cursor-pointer items-center gap-1 font-medium text-[var(--accent-primary)] hover:underline whitespace-nowrap"
                 >
-                  <Tags className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>
-                    {showFullTags
-                      ? '收起完整标签库'
-                      : site === 'pixiv'
-                        ? `展开完整标签库（支持检索、排序与中文筛选）`
-                        : `展开全部 ${meta.totalTagCount.toLocaleString()} 个标签（支持检索与排序）`}
-                  </span>
+                  <span>{showFullTags ? '收起全部标签' : `检索全部标签`}</span>
                   {showFullTags ? (
                     <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
                   ) : (
@@ -2968,9 +2920,9 @@ export function SiteBrowser({
                 </button>
               </div>
 
-              {showHotTags && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  {meta.hotTags.slice(0, 32).map((tag) => {
+              {!showFullTags && meta.hotTags.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {meta.hotTags.slice(0, 28).map((tag) => {
                     const isSelected = Boolean(
                       (tag.id && filterState.tagId === tag.id) ||
                         (filterState.tagName && filterState.tagName === tag.name)
@@ -2994,10 +2946,10 @@ export function SiteBrowser({
                             page: 1,
                           })
                         }
-                        className={`cursor-pointer rounded px-2 py-0.5 transition-colors ${
+                        className={`cursor-pointer rounded-lg px-2 py-0.5 transition-colors ${
                           isSelected
                             ? 'bg-[var(--accent-primary)] font-medium text-white dark:text-slate-950'
-                            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]'
+                            : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-ink)]'
                         }`}
                       >
                         #{tag.name}
@@ -3010,11 +2962,10 @@ export function SiteBrowser({
                 </div>
               )}
 
-              {/* Expanded Sortable & Searchable Full Tag Library */}
               {showFullTags && (
-                <div className="mt-3 space-y-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="relative min-w-[200px] flex-1">
+                <div className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5">
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                    <div className="relative min-w-0 w-full flex-1 sm:w-auto sm:min-w-[200px]">
                       <Search
                         className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
                         aria-hidden="true"
@@ -3023,27 +2974,26 @@ export function SiteBrowser({
                         type="search"
                         value={tagSearchInput}
                         onChange={(e) => setTagSearchInput(e.target.value)}
-                        placeholder={`搜索 ${meta.totalTagCount.toLocaleString()} 个标签（支持简繁体/中文译名匹配）...`}
-                        className="w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] py-1.5 pr-3 pl-8 text-xs text-[var(--text-ink)] focus:border-[var(--accent-primary)] focus:outline-none"
+                        placeholder={`搜 ${meta.totalTagCount.toLocaleString()} 个标签...`}
+                        className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] py-1.5 pr-3 pl-8 text-xs text-[var(--text-ink)] focus:border-[var(--accent-primary)] focus:outline-none"
                       />
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
                       {site === 'pixiv' && (
                         <div className="flex items-center gap-1">
-                          <span className="text-[var(--text-muted)]">语言筛选：</span>
                           {(
                             [
-                              { id: 'all', label: '全部标签' },
-                              { id: 'zh', label: '仅看中文标签' },
-                              { id: 'zh_trans', label: '含中文译名' },
+                              { id: 'all', label: '全部' },
+                              { id: 'zh', label: '仅中文' },
+                              { id: 'zh_trans', label: '含译名' },
                             ] as const
                           ).map((lf) => (
                             <button
                               key={lf.id}
                               type="button"
                               onClick={() => setTagLangFilter(lf.id)}
-                              className={`cursor-pointer rounded px-2 py-1 whitespace-nowrap ${
+                              className={`cursor-pointer rounded-md px-2 py-1 whitespace-nowrap ${
                                 tagLangFilter === lf.id
                                   ? 'bg-[var(--accent-primary)] font-medium text-white dark:text-slate-950'
                                   : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
@@ -3056,19 +3006,18 @@ export function SiteBrowser({
                       )}
 
                       <div className="flex items-center gap-1">
-                        <span className="text-[var(--text-muted)]">排序：</span>
                         {(
                           [
-                            { id: 'count', label: '按热度' },
-                            { id: 'newest', label: '按最新' },
-                            { id: 'name', label: '按拼音' },
+                            { id: 'count', label: '热度' },
+                            { id: 'newest', label: '最新' },
+                            { id: 'name', label: '拼音' },
                           ] as const
                         ).map((opt) => (
                           <button
                             key={opt.id}
                             type="button"
                             onClick={() => setTagSort(opt.id)}
-                            className={`cursor-pointer rounded px-2 py-1 whitespace-nowrap ${
+                            className={`cursor-pointer rounded-md px-2 py-1 whitespace-nowrap ${
                               tagSort === opt.id
                                 ? 'bg-[var(--accent-primary)] font-medium text-white dark:text-slate-950'
                                 : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
@@ -3083,7 +3032,7 @@ export function SiteBrowser({
 
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="font-mono-num text-[11px] text-[var(--text-muted)]">
-                      当前匹配共 {tagCatalogTotal.toLocaleString()} 个标签（已展示 {tagCatalog.length} 个）
+                      匹配 {tagCatalogTotal.toLocaleString()} 个 · 已显示 {tagCatalog.length} 个
                     </p>
                     {tagSearchInput.trim() && (
                       <button
@@ -3111,20 +3060,16 @@ export function SiteBrowser({
                         }}
                         className="cursor-pointer font-medium text-[var(--accent-primary)] hover:underline"
                       >
-                        按关键词「{tagSearchInput.trim()}」直接检索全站作品 →
+                        按「{tagSearchInput.trim()}」直接搜作品 →
                       </button>
                     )}
                   </div>
 
                   {loadingTags && tagCatalog.length === 0 ? (
-                    <p className="py-4 text-center text-[var(--text-muted)]">正在加载完整标签库...</p>
+                    <p className="py-4 text-center text-[var(--text-muted)]">加载中...</p>
                   ) : tagCatalog.length === 0 ? (
                     <div className="flex flex-col items-center gap-2 py-4 text-center">
-                      <p className="text-[var(--text-muted)]">
-                        {site === 'chromaso'
-                          ? `原站官方标签库（共 ${meta.totalTagCount} 个）暂未收录「${tagSearchInput.trim()}」`
-                          : '未找到匹配的官方标签'}
-                      </p>
+                      <p className="text-[var(--text-muted)]">未找到匹配标签</p>
                       {tagSearchInput.trim() && (
                         <button
                           type="button"
@@ -3149,15 +3094,15 @@ export function SiteBrowser({
                               page: 1,
                             });
                           }}
-                          className="cursor-pointer rounded-md bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-medium text-white dark:text-slate-950"
+                          className="cursor-pointer rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-medium text-white dark:text-slate-950"
                         >
-                          直接按「{tagSearchInput.trim()}」全站检索相关帖子/作品 →
+                          搜「{tagSearchInput.trim()}」
                         </button>
                       )}
                     </div>
                   ) : (
                     <>
-                      <div className="flex max-h-64 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                      <div className="flex max-h-60 flex-wrap gap-1.5 overflow-y-auto pr-1">
                         {tagCatalog.map((tag) => {
                           const isSelected = Boolean(
                             (tag.id && filterState.tagId === tag.id) ||
@@ -3182,7 +3127,7 @@ export function SiteBrowser({
                                   page: 1,
                                 })
                               }
-                              className={`cursor-pointer rounded border px-2 py-0.5 transition-colors ${
+                              className={`cursor-pointer rounded-lg border px-2 py-0.5 transition-colors ${
                                 isSelected
                                   ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] font-medium text-white dark:text-slate-950'
                                   : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--text-ink)]'
@@ -3203,9 +3148,9 @@ export function SiteBrowser({
                             type="button"
                             disabled={loadingTags}
                             onClick={() => void fetchTagCatalog(tagCatalogPage + 1, true)}
-                            className="cursor-pointer rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-1 text-xs font-medium text-[var(--accent-primary)] hover:border-[var(--accent-primary)]"
+                            className="cursor-pointer rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-1 text-xs font-medium text-[var(--accent-primary)] hover:border-[var(--accent-primary)]"
                           >
-                            {loadingTags ? '加载中...' : '加载更多标签 (+120)'}
+                            {loadingTags ? '加载中...' : '加载更多'}
                           </button>
                         </div>
                       )}
@@ -3541,7 +3486,7 @@ export function SiteBrowser({
                               placeholder="最少字数"
                               value={customMinWords}
                               onChange={(e) => setCustomMinWords(e.target.value)}
-                              className="font-mono-num w-22 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-0.5 text-xs text-[var(--text-ink)]"
+                              className="font-mono-num w-24 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-0.5 text-xs text-[var(--text-ink)]"
                             />
                             <span className="text-[var(--text-muted)]">~</span>
                             <input
@@ -3550,7 +3495,7 @@ export function SiteBrowser({
                               placeholder="最多字数"
                               value={customMaxWords}
                               onChange={(e) => setCustomMaxWords(e.target.value)}
-                              className="font-mono-num w-22 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-0.5 text-xs text-[var(--text-ink)]"
+                              className="font-mono-num w-24 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-0.5 text-xs text-[var(--text-ink)]"
                             />
                             <button
                               type="button"
@@ -3859,54 +3804,54 @@ export function SiteBrowser({
 
       {/* Book List / Loading / Challenge / Empty */}
       {loading ? (
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {Array.from({ length: 6 }).map((_, i) => (
             <div
               key={i}
-              className="h-36 animate-pulse rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]"
+              className="h-36 animate-pulse rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]"
             />
           ))}
         </div>
       ) : data?.challengeRequired ? (
-        <div className="space-y-4 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6">
+        <div className="space-y-4 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 sm:p-6">
           <div className="flex items-start gap-3">
             <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-[var(--accent-primary)]" aria-hidden="true" />
-            <div className="space-y-1.5">
-              <h2 className="font-serif-reading text-lg font-semibold text-[var(--text-ink)]">
-                需要通过原站人机验证
+            <div className="space-y-1">
+              <h2 className="font-serif-reading text-base font-semibold text-[var(--text-ink)] sm:text-lg">
+                需通过原站人机验证
               </h2>
-              <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
-                {data.challengeMessage}（可通过右上角「书源与账号」检查凭证或更换可用线路）
+              <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                {data.challengeMessage}
               </p>
             </div>
           </div>
-          <div className="flex flex-wrap gap-3 pt-1">
+          <div className="flex flex-wrap gap-3">
             <a
               href={`${activeOrigin}/`}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-4 py-2 text-xs font-medium text-white whitespace-nowrap shrink-0 dark:text-slate-950"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent-primary)] px-4 py-2 text-xs font-medium text-white whitespace-nowrap shrink-0 dark:text-slate-950"
             >
               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>在新标签页访问原站</span>
+              <span>访问原站</span>
             </a>
           </div>
         </div>
       ) : data?.error ? (
-        <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 text-sm text-[var(--text-secondary)]">
+        <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 text-sm text-[var(--text-secondary)]">
           加载出错：{data.error}
         </div>
       ) : !data?.items.length ? (
         site === 'chromaso' && (data?.filteredOutCount ?? 0) > 0 ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 text-sm text-[var(--text-muted)]">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 text-xs text-[var(--text-muted)]">
             <span>
-              本页共有 {data?.filteredOutCount} 篇主题，作者首页楼层累计字数均不足 1,000 字，已按门槛自动屏蔽。
+              本页 {data?.filteredOutCount} 篇主题均不足 1,000 字
             </span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => onUpdateFilter({ minWords: 0, page: 1 })}
-                className="cursor-pointer rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary)] hover:border-[var(--accent-primary)] whitespace-nowrap"
+                className="cursor-pointer rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-1.5 font-medium text-[var(--accent-primary)] hover:border-[var(--accent-primary)] whitespace-nowrap"
               >
                 显示全部帖子
               </button>
@@ -3914,23 +3859,56 @@ export function SiteBrowser({
                 <button
                   type="button"
                   onClick={() => onUpdateFilter({ page: filterState.page + 1 })}
-                  className="cursor-pointer rounded-lg bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-white dark:text-slate-950 whitespace-nowrap"
+                  className="cursor-pointer rounded-xl bg-[var(--accent-primary)] px-3.5 py-1.5 font-medium text-white dark:text-slate-950 whitespace-nowrap"
                 >
-                  查看下一页
+                  下一页
                 </button>
               )}
             </div>
           </div>
         ) : (
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 text-sm text-[var(--text-muted)]">
-            {site === 'pixiv'
-              ? '当前筛选条件下暂无匹配作品，您可以重置筛选、切换语言/分级，或搜索其他关键词。'
-              : '当前筛选条件下暂无匹配条目，您可以重置筛选、切换标签或切换至「原站完整模式」查看。'}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 text-sm text-[var(--text-muted)]">
+            <span>暂无匹配作品</span>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateFilter({
+                    categoryId: undefined,
+                    categoryName: undefined,
+                    tagId: undefined,
+                    tagName: undefined,
+                    tagMatchMode: undefined,
+                    searchScope: undefined,
+                    discoverFeed: site === 'pixiv' ? 'catalog' : undefined,
+                    status: 'all',
+                    originalOnly: false,
+                    workLang: 'all',
+                    ageMode: 'all',
+                    searchMode: undefined,
+                    lengthPreset: 'all',
+                    tlt: undefined,
+                    tgt: undefined,
+                    bookmarkThreshold: '',
+                    originalFilter: 'all',
+                    aiFilter: 'all',
+                    dateRange: 'all',
+                    scd: undefined,
+                    ecd: undefined,
+                    q: undefined,
+                    page: 1,
+                  })
+                }
+                className="cursor-pointer rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary)] hover:border-[var(--accent-primary)]"
+              >
+                重置筛选
+              </button>
+            )}
           </div>
         )
       ) : (
         <>
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {data.items.map((book) => (
               <BookCard
                 key={`${book.source}:${book.workType || 'novel'}:${book.id}`}

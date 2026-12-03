@@ -130,7 +130,7 @@ export function PixivSeriesModal({
         <div className="flex items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-5 py-4">
           <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-muted)]">
             <Layers className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
-            <span>{workType === 'manga' ? 'Pixiv 漫画连载系列' : 'Pixiv 小说连载系列'}</span>
+            <span>{workType === 'manga' ? '漫画系列' : '小说系列'}</span>
           </div>
           <button
             type="button"
@@ -376,11 +376,11 @@ export function PixivSeriesModal({
               {workType === 'novel' ? (
                 <div className="space-y-3">
                   <h3 className="font-serif-reading text-base font-semibold text-[var(--text-ink)]">
-                    连载话次目录（已加载 {series.chapters.length} 话）
+                    目录（{series.chapters.length} 话）
                   </h3>
                   {series.chapters.length === 0 ? (
                     <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 text-xs text-[var(--text-muted)]">
-                      该系列暂无可读取的话次目录。
+                      暂无话次目录
                     </div>
                   ) : (
                     <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
@@ -457,9 +457,9 @@ export function PixivSeriesModal({
               ) : (
                 <div className="space-y-3">
                   <h3 className="font-serif-reading text-base font-semibold text-[var(--text-ink)]">
-                    漫画连载话次（已加载 {series.works.length} 话）
+                    话次（{series.works.length} 话）
                   </h3>
-                  <div className="grid gap-4 md:grid-cols-2">
+                  <div className="grid gap-4 sm:grid-cols-2">
                     {series.works.map((w) => (
                       <BookCard
                         key={w.id}

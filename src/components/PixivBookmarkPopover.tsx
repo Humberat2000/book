@@ -171,7 +171,7 @@ export function PixivBookmarkPopover({
           <div className="flex items-center gap-2">
             <Tag className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
             <h3 className="font-serif-reading text-base font-semibold text-[var(--text-ink)]">
-              Pixiv 收藏属性与标签设置
+              Pixiv 收藏设置
             </h3>
           </div>
           <button
@@ -243,7 +243,7 @@ export function PixivBookmarkPopover({
                     handleAddDraftTag();
                   }
                 }}
-                placeholder="输入自定义收藏标签，回车或逗号分隔..."
+                placeholder="输入标签，回车或逗号分隔..."
                 className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-ink)] focus:border-[var(--accent-primary)] focus:outline-none"
               />
               <button
@@ -275,12 +275,12 @@ export function PixivBookmarkPopover({
           {/* Existing User Bookmark Tags */}
           <div className="space-y-1.5 border-t border-[var(--border-hairline)] pt-3">
             <span className="block font-medium text-[var(--text-muted)]">
-              我的 Pixiv 常用收藏夹标签（点击快速选用）：
+              常用收藏标签
             </span>
             {loadingTags ? (
-              <p className="text-[var(--text-muted)]">正在加载您的收藏夹标签...</p>
+              <p className="text-[var(--text-muted)]">加载标签中...</p>
             ) : existingTags.length === 0 ? (
-              <p className="text-[var(--text-muted)]">暂无已有收藏夹标签</p>
+              <p className="text-[var(--text-muted)]">暂无已有标签</p>
             ) : (
               <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto pr-1">
                 {existingTags.map((item) => {

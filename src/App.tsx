@@ -641,10 +641,12 @@ export default function App() {
   const isSiteTab = activeTab === 'alicesw' || activeTab === 'chromaso' || activeTab === 'pixiv';
 
   return (
-    <div className="flex min-h-screen flex-col bg-[var(--bg-canvas)] text-[var(--text-ink)]">
+    <div className="flex min-h-screen flex-col overflow-x-clip bg-[var(--bg-canvas)] text-[var(--text-ink)]">
       <Header
         activeTab={activeTab}
         siteStatuses={siteStatuses}
+        theme={settings.theme}
+        onToggleTheme={toggleTheme}
         onSelectTab={(tab) => {
           if (tab === 'home' && activeTab === 'home') {
             handleFocusSearch();
@@ -663,9 +665,6 @@ export default function App() {
             setViewModes((prev) => ({ ...prev, [activeTab]: mode }));
           }
         }}
-        theme={settings.theme}
-        onToggleTheme={toggleTheme}
-        siteStatuses={siteStatuses}
         boards={isSiteTab ? boardOptionsBySite[activeTab] : undefined}
         activeBoard={isSiteTab ? filtersBySite[activeTab].board : undefined}
         onSelectBoard={(boardId) => {
@@ -683,7 +682,7 @@ export default function App() {
         }}
       />
 
-      <main className="flex-1">
+      <main className="min-w-0 flex-1">
         {/* Keep AggregatedHome mounted across tab switches so search results & state persist */}
         <div className={activeTab === 'home' ? '' : 'hidden'}>
           <AggregatedHome
@@ -752,9 +751,9 @@ export default function App() {
         )}
       </main>
 
-      <footer className="border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] py-6 text-center text-xs text-[var(--text-muted)]">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6">
-          墨韵三阁 · 聚合爱丽丝书屋、M系镜像与 Pixiv 小说/插画漫画原生阅读与完整功能网关
+      <footer className="border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] py-5 text-center text-xs text-[var(--text-muted)]">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 font-serif-reading tracking-wide">
+          墨韵三阁
         </div>
       </footer>
 

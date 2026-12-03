@@ -24,6 +24,7 @@ import type {
 } from '../types/novel';
 import { BookCard } from './BookCard';
 import { PixivBookmarkPopover } from './PixivBookmarkPopover';
+import { ScrollableStrip } from './ScrollableStrip';
 import type { TagOrAuthorAction } from './TagActionPopover';
 
 interface BookshelfViewProps {
@@ -247,17 +248,18 @@ export function BookshelfView({
   const showPixivCloudSubBar = filterSite === 'pixiv' && tab === 'collections' && pixivLoggedIn;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 px-4 py-8 sm:px-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
-        <div>
-          <h1 className="font-serif-reading text-2xl font-bold text-[var(--text-ink)]">
-            统一书架 · 收藏与喜欢
+    <div className="mx-auto max-w-7xl min-w-0 space-y-6 px-3.5 py-5 sm:px-6 sm:py-8">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-4">
+        <div className="flex items-center gap-2.5">
+          <h1 className="font-serif-reading text-xl font-bold text-[var(--text-ink)] sm:text-2xl">
+            统一书架
           </h1>
-          <p className="mt-1 text-xs text-[var(--text-muted)]">
-            {cloudStatus?.connected
-              ? '已启用跨设备云端统一书架，自动汇总三站收藏与喜欢，并实时同步阅读进度与排版设置'
-              : '自动汇总三个书源已登录账号的云端收藏（含 Pixiv 公开/私密与收藏标签）、喜欢记录与统一书架'}
-          </p>
+          {cloudStatus?.connected && (
+            <span className="inline-flex items-center gap-1 text-xs text-[var(--accent-primary)]">
+              <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>云端同步</span>
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -269,26 +271,26 @@ export function BookshelfView({
               if (showPixivCloudSubBar) void loadPixivBookmarks(pixivBmPage);
             }}
             disabled={syncing || Boolean(cloudSyncing)}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] hover:border-[var(--accent-primary)] whitespace-nowrap shrink-0"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] hover:border-[var(--accent-primary)] whitespace-nowrap shrink-0"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${syncing || cloudSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>{syncing || cloudSyncing ? '同步数据中...' : '同步三站与统一书架'}</span>
+            <span>{syncing || cloudSyncing ? '同步中...' : '同步书架'}</span>
           </button>
           <button
             type="button"
             onClick={onExportJson}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] hover:border-[var(--accent-primary)] whitespace-nowrap shrink-0"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] hover:border-[var(--accent-primary)] whitespace-nowrap shrink-0"
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>导出备份</span>
+            <span>导出</span>
           </button>
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] hover:border-[var(--accent-primary)] whitespace-nowrap shrink-0"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] hover:border-[var(--accent-primary)] whitespace-nowrap shrink-0"
           >
             <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>导入备份</span>
+            <span>导入</span>
           </button>
           <input
             ref={fileRef}
@@ -300,35 +302,43 @@ export function BookshelfView({
         </div>
       </div>
 
-      {/* Per-Site Sync Status Ribbon */}
+      {/* Per-Site Sync Status Ribbon (Compact 3-col strip even on mobile) */}
       {syncData?.siteStates && (
-        <div className="grid gap-3 sm:grid-cols-3">
-          {syncData.siteStates.map((st) => (
-            <div
-              key={st.source}
-              className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-xs"
-            >
-              <div className="min-w-0">
-                <p className="font-medium text-[var(--text-ink)]">
-                  {`${st.sourceName} · ${st.loggedIn ? (st.loggedInUser || '已登录') : '未登录'}`}
-                </p>
-                <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
-                  {st.loggedIn
-                    ? `云端收藏 ${st.collectionCount} · 喜欢 ${st.likeCount}`
-                    : st.note || '可在顶部「书源与账号」登录后同步云端数据'}
-                </p>
+        <div className="grid grid-cols-3 gap-2 sm:gap-3">
+          {syncData.siteStates.map((st) => {
+            const shortName =
+              st.source === 'alicesw' ? '爱丽丝' : st.source === 'chromaso' ? 'M系' : 'Pixiv';
+            return (
+              <div
+                key={st.source}
+                className="flex min-w-0 items-center justify-between gap-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs shadow-[var(--shadow-card)] sm:px-4 sm:py-2.5"
+              >
+                <div className="min-w-0">
+                  <p className="truncate font-medium text-[var(--text-ink)]">
+                    <span className="sm:hidden">{shortName}</span>
+                    <span className="hidden sm:inline">{st.sourceName}</span>
+                    {st.loggedIn && st.loggedInUser ? (
+                      <span className="hidden text-[var(--text-muted)] sm:inline"> · {st.loggedInUser}</span>
+                    ) : null}
+                  </p>
+                  <p className="font-mono-num mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
+                    {st.loggedIn
+                      ? `${st.collectionCount}藏${st.likeCount ? ` · ${st.likeCount}赞` : ''}`
+                      : '未登录'}
+                  </p>
+                </div>
+                {!st.loggedIn && onOpenSiteConfig && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenSiteConfig(st.source)}
+                    className="cursor-pointer rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-soft)] whitespace-nowrap shrink-0"
+                  >
+                    登录
+                  </button>
+                )}
               </div>
-              {!st.loggedIn && onOpenSiteConfig && (
-                <button
-                  type="button"
-                  onClick={() => onOpenSiteConfig(st.source)}
-                  className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-primary)] hover:border-[var(--accent-primary)] whitespace-nowrap shrink-0"
-                >
-                  去登录
-                </button>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -338,32 +348,38 @@ export function BookshelfView({
         </p>
       )}
 
-      {/* Tabs + Source Filter */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[var(--bg-subtle)] p-1">
+      {/* Editorial Underline Tabs + Source Filter */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-1">
+        <div className="flex items-center gap-4">
           {(
             [
               { id: 'collections', label: `收藏 (${pixivSpecificMode && showPixivCloudSubBar ? pixivBmTotal : mergedCollections.length})` },
               { id: 'likes', label: `喜欢 (${mergedLikes.length})` },
-              { id: 'history', label: `阅读足迹 (${entries.length})` },
+              { id: 'history', label: `足迹 (${entries.length})` },
             ] as const
-          ).map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className={`cursor-pointer rounded-md px-3 py-1 text-xs font-medium whitespace-nowrap ${
-                tab === t.id
-                  ? 'bg-[var(--bg-elevated)] text-[var(--text-ink)] shadow-xs'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+          ).map((t) => {
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={`relative cursor-pointer px-0.5 pb-2.5 pt-1 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
+                  active
+                    ? 'font-semibold text-[var(--text-ink)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
+                }`}
+              >
+                {t.label}
+                {active && (
+                  <span aria-hidden="true" className="absolute inset-x-0 bottom-0 h-0.5 bg-[var(--accent-primary)]" />
+                )}
+              </button>
+            );
+          })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1">
+        <ScrollableStrip wrapOnDesktop className="mb-1 min-w-0">
           {(
             [
               { id: 'all', label: '全部书源' },
@@ -380,35 +396,35 @@ export function BookshelfView({
                 setPixivSpecificMode(false);
                 setPixivBmPage(1);
               }}
-              className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 ${
+              className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 filterSite === opt.id
-                  ? 'bg-[var(--bg-subtle)] text-[var(--text-ink)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
+                  ? 'bg-[var(--text-ink)] text-[var(--bg-canvas)]'
+                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]'
               }`}
             >
               {opt.label}
             </button>
           ))}
-        </div>
+        </ScrollableStrip>
       </div>
 
       {/* Pixiv Cloud Bookmark Sub-Filter Organizer */}
       {showPixivCloudSubBar && (
-        <div className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 text-xs">
+        <div className="space-y-3 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="font-medium text-[var(--text-muted)]">Pixiv 云端收藏夹整理：</span>
-              <div className="inline-flex items-center gap-0.5 rounded-lg bg-[var(--bg-subtle)] p-0.5">
+              <span className="font-medium text-[var(--text-muted)]">Pixiv 收藏</span>
+              <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-0.5">
                 <button
                   type="button"
                   onClick={() => setPixivSpecificMode(false)}
                   className={`cursor-pointer rounded-md px-2.5 py-1 font-medium whitespace-nowrap ${
                     !pixivSpecificMode
-                      ? 'bg-[var(--bg-elevated)] text-[var(--text-ink)] shadow-xs'
+                      ? 'bg-[var(--text-ink)] text-[var(--bg-canvas)]'
                       : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
                   }`}
                 >
-                  全部混合视图
+                  全部
                 </button>
                 <button
                   type="button"
@@ -419,11 +435,11 @@ export function BookshelfView({
                   }}
                   className={`cursor-pointer rounded-md px-2.5 py-1 font-medium whitespace-nowrap ${
                     pixivSpecificMode && pixivBmType === 'novel'
-                      ? 'bg-[var(--bg-elevated)] text-[var(--text-ink)] shadow-xs'
+                      ? 'bg-[var(--text-ink)] text-[var(--bg-canvas)]'
                       : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
                   }`}
                 >
-                  小说收藏
+                  小说
                 </button>
                 <button
                   type="button"
@@ -434,16 +450,16 @@ export function BookshelfView({
                   }}
                   className={`cursor-pointer rounded-md px-2.5 py-1 font-medium whitespace-nowrap ${
                     pixivSpecificMode && pixivBmType === 'illust'
-                      ? 'bg-[var(--bg-elevated)] text-[var(--text-ink)] shadow-xs'
+                      ? 'bg-[var(--text-ink)] text-[var(--bg-canvas)]'
                       : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
                   }`}
                 >
-                  插画·漫画收藏
+                  插画·漫画
                 </button>
               </div>
 
               {pixivSpecificMode && (
-                <div className="inline-flex items-center gap-0.5 rounded-lg bg-[var(--bg-subtle)] p-0.5">
+                <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-0.5">
                   <button
                     type="button"
                     onClick={() => {
@@ -457,7 +473,7 @@ export function BookshelfView({
                         : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
                     }`}
                   >
-                    公开收藏
+                    公开
                   </button>
                   <button
                     type="button"
@@ -472,7 +488,7 @@ export function BookshelfView({
                         : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
                     }`}
                   >
-                    非公开（私密）
+                    私密
                   </button>
                 </div>
               )}
@@ -487,7 +503,7 @@ export function BookshelfView({
 
           {pixivBmTags.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-hairline)] pt-2.5">
-              <span className="text-[var(--text-muted)]">我的收藏标签：</span>
+              <span className="text-[var(--text-muted)]">标签：</span>
               <button
                 type="button"
                 onClick={() => {
@@ -495,13 +511,13 @@ export function BookshelfView({
                   setPixivBmTag('');
                   setPixivBmPage(1);
                 }}
-                className={`cursor-pointer rounded px-2 py-0.5 ${
+                className={`cursor-pointer rounded-md px-2 py-0.5 ${
                   pixivSpecificMode && !pixivBmTag
                     ? 'bg-[var(--accent-primary)] font-medium text-white dark:text-slate-950'
                     : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
                 }`}
               >
-                全部标签
+                全部
               </button>
               {pixivBmTags.map((t) => (
                 <button
@@ -512,7 +528,7 @@ export function BookshelfView({
                     setPixivBmTag(pixivBmTag === t.tag ? '' : t.tag);
                     setPixivBmPage(1);
                   }}
-                  className={`cursor-pointer rounded px-2 py-0.5 ${
+                  className={`cursor-pointer rounded-md px-2 py-0.5 ${
                     pixivSpecificMode && pixivBmTag === t.tag
                       ? 'bg-[var(--accent-primary)] font-medium text-white dark:text-slate-950'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
@@ -531,48 +547,43 @@ export function BookshelfView({
       {tab === 'collections' && (
         showPixivCloudSubBar && pixivSpecificMode ? (
           loadingPixivBm ? (
-            <div className="grid gap-4 md:grid-cols-2">
-              {Array.from({ length: 4 }).map((_, i) => (
-                <div key={i} className="h-36 animate-pulse rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]" />
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <div key={i} className="h-36 animate-pulse rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]" />
               ))}
             </div>
           ) : pixivBmWorks.length === 0 ? (
-            <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-10 text-center">
-              <p className="font-serif-reading text-base font-medium text-[var(--text-ink)]">
-                当前 Pixiv 收藏分类下暂无作品
-              </p>
-              <p className="mt-2 text-xs text-[var(--text-muted)]">
-                可切换「公开收藏 / 非公开私密」或「小说 / 插画·漫画」分类查看。
-              </p>
+            <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-10 text-center text-sm text-[var(--text-muted)]">
+              当前分类下暂无收藏作品
             </div>
           ) : (
             <div className="space-y-5">
-              <div className="grid gap-4 md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {pixivBmWorks.map((book) => (
-                  <div key={`${book.workType || 'novel'}:${book.id}`} className="space-y-1.5">
-                    <div className="flex items-center justify-between px-1 text-[11px] text-[var(--text-muted)]">
-                      <span className="inline-flex items-center gap-1.5 text-[var(--accent-primary)]">
-                        <Cloud className="h-3 w-3" aria-hidden="true" />
-                        <span>
-                          {pixivBmRest === 'hide' ? 'Pixiv 私密收藏' : 'Pixiv 公开收藏'}
+                  <div key={`${book.workType || 'novel'}:${book.id}`} className="min-w-0 space-y-1.5">
+                    <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1 text-[11px] text-[var(--text-muted)]">
+                      <span className="inline-flex min-w-0 items-center gap-1.5 text-[var(--accent-primary)]">
+                        <Cloud className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span className="truncate">
+                          {pixivBmRest === 'hide' ? '私密收藏' : '公开收藏'}
                           {pixivBmTag ? ` · #${pixivBmTag}` : ''}
                         </span>
                       </span>
-                      <div className="flex items-center gap-2.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2.5">
                         <button
                           type="button"
                           onClick={() => setEditingBookmarkBook(book)}
                           className="inline-flex cursor-pointer items-center gap-1 text-[var(--text-secondary)] hover:text-[var(--accent-primary)] whitespace-nowrap"
                         >
                           <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
-                          <span>改隐私/标签</span>
+                          <span>改属性</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => void handleRemoveCloudFavorite(book)}
                           className="cursor-pointer hover:text-red-600 whitespace-nowrap"
                         >
-                          移出云端
+                          移出
                         </button>
                       </div>
                     </div>
@@ -591,7 +602,7 @@ export function BookshelfView({
                   type="button"
                   disabled={pixivBmPage <= 1}
                   onClick={() => setPixivBmPage((p) => Math.max(1, p - 1))}
-                  className="cursor-pointer rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-2 text-xs font-medium text-[var(--text-ink)] disabled:opacity-40"
+                  className="cursor-pointer rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-2 text-xs font-medium text-[var(--text-ink)] disabled:opacity-40"
                 >
                   上一页
                 </button>
@@ -600,7 +611,7 @@ export function BookshelfView({
                   type="button"
                   disabled={!pixivBmHasMore}
                   onClick={() => setPixivBmPage((p) => p + 1)}
-                  className="cursor-pointer rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-2 text-xs font-medium text-[var(--text-ink)] disabled:opacity-40"
+                  className="cursor-pointer rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-2 text-xs font-medium text-[var(--text-ink)] disabled:opacity-40"
                 >
                   下一页
                 </button>
@@ -608,49 +619,39 @@ export function BookshelfView({
             </div>
           )
         ) : mergedCollections.length === 0 ? (
-          <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-10 text-center">
-            <p className="font-serif-reading text-base font-medium text-[var(--text-ink)]">
-              暂无收藏作品
-            </p>
-            <p className="mt-2 text-xs text-[var(--text-muted)]">
-              在各站或搜索结果中点击书签图标可本地收藏，登录原站账号后也会自动将云端收藏合并显示于此。
-            </p>
+          <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-10 text-center text-sm text-[var(--text-muted)]">
+            暂无收藏作品
           </div>
         ) : (
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {mergedCollections.map((item) => (
-              <div key={`${item.book.source}:${item.book.workType || 'novel'}:${item.book.id}`} className="space-y-1.5">
-                <div className="flex items-center justify-between px-1 text-[11px] text-[var(--text-muted)]">
-                  <span className="inline-flex items-center gap-1.5">
+              <div key={`${item.book.source}:${item.book.workType || 'novel'}:${item.book.id}`} className="min-w-0 space-y-1.5">
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1 text-[11px] text-[var(--text-muted)]">
+                  <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
                     {item.inCloud && (
-                      <span className="inline-flex items-center gap-1 text-[var(--accent-primary)]">
-                        <Cloud className="h-3 w-3" aria-hidden="true" />
-                        <span>
+                      <span className="inline-flex min-w-0 items-center gap-1 text-[var(--accent-primary)]">
+                        <Cloud className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span className="truncate">
                           {item.book.bookmarkRestrict === 'hide'
-                            ? '原站私密收藏'
+                            ? '私密收藏'
                             : item.book.category?.startsWith('收藏夹 · ')
-                              ? `原站云端收藏 · ${item.book.category.replace(/^收藏夹\s*·\s*/, '')}`
-                              : '原站云端收藏'}
+                              ? item.book.category.replace(/^收藏夹\s*·\s*/, '')
+                              : '云端收藏'}
                         </span>
                       </span>
                     )}
-                    {item.inCloud && item.inLocal && <span aria-hidden="true">·</span>}
-                    {item.inLocal && <span>已存统一书架</span>}
                     {item.entry?.lastChapterTitle && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="truncate max-w-[160px]">读至：{item.entry.lastChapterTitle}</span>
-                      </>
+                      <span className="max-w-[140px] truncate">读至 {item.entry.lastChapterTitle}</span>
                     )}
                   </span>
-                  <div className="flex items-center gap-2.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     {item.entry?.lastChapterId && (
                       <button
                         type="button"
                         onClick={() => onResumeReading(item.entry!)}
                         className="cursor-pointer font-medium text-[var(--accent-primary)] hover:underline whitespace-nowrap"
                       >
-                        继续阅读
+                        续读
                       </button>
                     )}
                     {item.inCloud && item.book.source === 'pixiv' && (
@@ -669,7 +670,7 @@ export function BookshelfView({
                         onClick={() => void handleRemoveCloudFavorite(item.book)}
                         className="cursor-pointer hover:text-red-600 whitespace-nowrap"
                       >
-                        移出云端
+                        移出
                       </button>
                     )}
                   </div>
@@ -690,43 +691,38 @@ export function BookshelfView({
       {/* Tab 2: Merged Likes (Cloud Likes + Local Liked Books) */}
       {tab === 'likes' && (
         mergedLikes.length === 0 ? (
-          <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-10 text-center">
-            <p className="font-serif-reading text-base font-medium text-[var(--text-ink)]">
-              暂无「喜欢」记录
-            </p>
-            <p className="mt-2 text-xs text-[var(--text-muted)]">
-              在爱丽丝书屋、M系镜像、Pixiv 登录后，您赞过的作品、主题或动态会混合显示于此；在作品详情点击红心也可加入喜欢清单。
-            </p>
+          <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-10 text-center text-sm text-[var(--text-muted)]">
+            暂无喜欢记录
           </div>
         ) : (
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {mergedLikes.map((item) => (
               <div
                 key={`${item.source}:${item.kind}:${item.id}`}
-                className="flex flex-col justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4"
+                className="flex min-w-0 flex-col justify-between gap-3 overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)]"
               >
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+                <div className="min-w-0 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
                     <span className="inline-flex items-center gap-1.5">
                       <Heart className="h-3.5 w-3.5 text-rose-500" aria-hidden="true" />
                       <span>{item.sourceName}</span>
                       <span aria-hidden="true">·</span>
-                      <span>{item.kind === 'post' ? '喜欢的动态' : item.kind === 'thread' ? '喜欢的主题' : '喜欢的作品'}</span>
+                      <span>{item.kind === 'post' ? '动态' : item.kind === 'thread' ? '主题' : '作品'}</span>
                     </span>
                     {item.createdAt && <span className="font-mono-num">{item.createdAt}</span>}
                   </div>
-                  <h3 className="font-serif-reading text-base font-semibold text-[var(--text-ink)]">
+                  <h3 className="font-serif-reading break-words text-base font-semibold text-[var(--text-ink)]">
                     {item.title}
                   </h3>
-                  <p className="text-xs text-[var(--text-muted)]">作者：{item.author}</p>
+                  <p className="break-words text-xs text-[var(--text-muted)]">{item.author}</p>
                   {item.excerpt && (
-                    <p className="line-clamp-3 text-xs leading-relaxed text-[var(--text-secondary)]">
+                    <p className="line-clamp-3 break-words text-xs leading-relaxed text-[var(--text-secondary)]">
                       {item.excerpt}
                     </p>
                   )}
                 </div>
 
-                <div className="flex items-center justify-between border-t border-[var(--border-hairline)] pt-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2.5 text-xs">
                   {item.book ? (
                     <button
                       type="button"
@@ -734,10 +730,10 @@ export function BookshelfView({
                       className="inline-flex cursor-pointer items-center gap-1 font-medium text-[var(--accent-primary)] hover:underline"
                     >
                       <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>打开关联作品</span>
+                      <span>查看</span>
                     </button>
                   ) : (
-                    <span className="text-[var(--text-muted)]">社区互动记录</span>
+                    <span className="text-[var(--text-muted)]">互动记录</span>
                   )}
 
                   {item.book && (
@@ -755,7 +751,7 @@ export function BookshelfView({
                         ) : (
                           <>
                             <Bookmark className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>加入书架</span>
+                            <span>收藏</span>
                           </>
                         )}
                       </button>
@@ -765,7 +761,7 @@ export function BookshelfView({
                           onClick={() => onToggleLiked(item.book!)}
                           className="cursor-pointer text-[var(--text-muted)] hover:text-red-600"
                         >
-                          取消喜欢
+                          取消
                         </button>
                       )}
                     </div>
@@ -782,13 +778,8 @@ export function BookshelfView({
         const rows = filteredHistory;
         if (rows.length === 0) {
           return (
-            <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-10 text-center">
-              <p className="font-serif-reading text-base font-medium text-[var(--text-ink)]">
-                暂无阅读足迹
-              </p>
-              <p className="mt-2 text-xs text-[var(--text-muted)]">
-                阅读任意章节或浏览插画后会自动记录足迹与进度。
-              </p>
+            <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-10 text-center text-sm text-[var(--text-muted)]">
+              暂无阅读足迹
             </div>
           );
         }
@@ -817,11 +808,11 @@ export function BookshelfView({
                   <button
                     type="button"
                     onClick={() => onOpenBook(entry.book)}
-                    className="font-serif-reading mt-1 cursor-pointer text-left text-base font-semibold text-[var(--text-ink)] hover:text-[var(--accent-primary)]"
+                    className="font-serif-reading mt-1 max-w-full cursor-pointer break-words text-left text-base font-semibold text-[var(--text-ink)] hover:text-[var(--accent-primary)]"
                   >
                     {entry.book.title}
                   </button>
-                  <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                  <p className="mt-1 break-words text-xs text-[var(--text-secondary)]">
                     {entry.lastChapterTitle
                       ? `上次读至：${entry.lastChapterTitle}${entry.scrollPercent ? `（进度 ${entry.scrollPercent}%）` : ''}`
                       : '尚未开始阅读章节'}

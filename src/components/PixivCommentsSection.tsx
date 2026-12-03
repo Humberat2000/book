@@ -216,7 +216,7 @@ export function PixivCommentsSection({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-serif-reading inline-flex items-center gap-1.5 text-base font-semibold text-[var(--text-ink)]">
           <MessageSquare className="h-4 w-4" aria-hidden="true" />
-          <span>Pixiv 评论与楼中楼互动（{commentsTotal ?? comments.length}）</span>
+          <span>评论（{commentsTotal ?? comments.length}）</span>
         </h3>
         {externalUrl && (
           <a
@@ -225,7 +225,7 @@ export function PixivCommentsSection({
             rel="noopener noreferrer"
             className="text-xs text-[var(--accent-primary)] hover:underline whitespace-nowrap"
           >
-            在 Pixiv 原站查看评论区 →
+            原站评论区 →
           </a>
         )}
       </div>
@@ -236,7 +236,7 @@ export function PixivCommentsSection({
             rows={2}
             value={rootText}
             onChange={(e) => setRootText(e.target.value)}
-            placeholder="向 Pixiv 作品发表评论（支持站内直发与楼中楼回复）..."
+            placeholder="发表评论..."
             className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3 text-sm text-[var(--text-ink)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus:outline-none"
           />
           <div className="flex items-center justify-between gap-2">
@@ -463,7 +463,7 @@ export function PixivCommentsSection({
           )}
         </div>
       ) : (
-        <p className="text-xs text-[var(--text-muted)]">暂无评论记录，欢迎发表第一条评论。</p>
+        <p className="text-xs text-[var(--text-muted)]">暂无评论</p>
       )}
     </section>
   );

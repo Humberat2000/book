@@ -410,7 +410,7 @@ export function PixivIllustModal({
                           <span>上一页</span>
                         </button>
                         <span className="font-mono-num text-[var(--text-muted)]">
-                          第 {currentPage + 1} / {pages.length} 页（支持键盘 ← → 翻页）
+                          第 {currentPage + 1} / {pages.length} 页
                         </span>
                         <button
                           type="button"
@@ -549,7 +549,6 @@ export function PixivIllustModal({
                       >
                         {detail.author}
                       </button>
-                      <p className="text-[11px] text-[var(--text-muted)]">点击查看画师全部作品</p>
                     </div>
                     {detail.authorId && (
                       <div className="flex items-center gap-1 shrink-0">
@@ -649,7 +648,6 @@ export function PixivIllustModal({
                 {/* Tags */}
                 {detail.tags.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    <span className="text-[var(--text-muted)]">标签：</span>
                     {detail.tags.map((tag, idx) => (
                       <button
                         key={`${tag.name}-${idx}`}

@@ -173,6 +173,7 @@ async function followChromasoQuery(
     finalHtml = nextRes.text;
     if (
       finalHtml.includes('/thread/') ||
+      finalHtml.includes('/post/t') ||
       finalHtml.includes('pagination') ||
       finalHtml.includes('沒有找到') ||
       finalHtml.includes('没有找到')
@@ -188,6 +189,7 @@ function isChromasoSearchPageValid(status: number, text: string): boolean {
   if (status !== 200) return false;
   return (
     text.includes('/thread/') ||
+    text.includes('/post/t') ||
     text.includes('pagination') ||
     text.includes('沒有找到') ||
     text.includes('没有找到')
@@ -588,10 +590,18 @@ function extractCleanChromasoAuthorText(anchor: ReturnType<cheerio.CheerioAPI>):
   return clone.text().replace(/\s+/g, ' ').trim();
 }
 
+function extractChromasoThreadIdFromHref(href: string): string | null {
+  const clean = href.trim();
+  const threadMatch = clean.match(/^\/thread\/(\d+)$/);
+  if (threadMatch) return threadMatch[1];
+  const postMatch = clean.match(/^\/post\/t(\d+)(?:[/?#]|$)/);
+  if (postMatch) return postMatch[1];
+  return null;
+}
+
 function isValidChromasoTitleAnchor($: cheerio.CheerioAPI, el: cheerio.Cheerio<any>): string | null {
   const href = (el.attr('href') || '').trim();
-  const match = href.match(/^\/thread\/(\d+)$/);
-  if (!match) return null;
+  if (!extractChromasoThreadIdFromHref(href)) return null;
   if (el.find('time').length > 0) return null;
   if (el.closest('tr.subordinate-row, .mm-ttm-fp, .mm-ttm-lp, td.d-sm-table-cell').length > 0) {
     return null;
@@ -651,14 +661,14 @@ function parseThreadList(
     let titleText = '';
     let titleCell: cheerio.Cheerio<any> = mainRow.children('td').slice(0, 0);
 
-    mainRow.find('a[href^="/thread/"]').each((_ai, aEl) => {
+    mainRow.find('a[href^="/thread/"], a[href^="/post/t"]').each((_ai, aEl) => {
       if (threadId) return;
       const anchor = $(aEl);
       const validTitle = isValidChromasoTitleAnchor($, anchor);
       if (!validTitle) return;
-      const m = (anchor.attr('href') || '').trim().match(/^\/thread\/(\d+)$/);
-      if (m) {
-        threadId = m[1];
+      const parsedId = extractChromasoThreadIdFromHref(anchor.attr('href') || '');
+      if (parsedId) {
+        threadId = parsedId;
         titleText = validTitle;
         titleCell = anchor.closest('td');
       }
@@ -738,13 +748,12 @@ function parseThreadList(
 
   // Fallback pass for non-table card/list layouts
   if (items.length === 0) {
-    $('a[href^="/thread/"]').each((_i, el) => {
+    $('a[href^="/thread/"], a[href^="/post/t"]').each((_i, el) => {
       const anchor = $(el);
       const titleText = isValidChromasoTitleAnchor($, anchor);
       if (!titleText) return;
-      const match = (anchor.attr('href') || '').trim().match(/^\/thread\/(\d+)$/);
-      if (!match) return;
-      const threadId = match[1];
+      const threadId = extractChromasoThreadIdFromHref(anchor.attr('href') || '');
+      if (!threadId) return;
       if (seen.has(threadId)) return;
       seen.add(threadId);
 
