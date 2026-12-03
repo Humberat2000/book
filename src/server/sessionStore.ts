@@ -88,7 +88,12 @@ export async function ensureOwnerVaultHydrated(force = false): Promise<void> {
           target.cookies = { ...stored.cookies };
           target.bearerToken = stored.bearerToken;
           target.userAgent = stored.userAgent || DEFAULT_UA;
-          target.loggedInUser = stored.loggedInUser;
+          target.loggedInUser =
+            site === 'chromaso' && stored.loggedInUser === 'favorite_borderfavorite'
+              ? Object.keys(stored.cookies).length > 0
+                ? '已登录'
+                : null
+              : stored.loggedInUser;
           target.pixivUserId = stored.pixivUserId;
           target.pixivCsrfToken = stored.pixivCsrfToken;
         }

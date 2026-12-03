@@ -856,6 +856,7 @@ export default function App() {
             setSiteStatuses(updated);
             if (cloud) setServerCloudStatus(cloud);
           }}
+          onRestoreLibrary={syncNow}
           onOpenOriginalMode={(s) =>
             handleOpenOriginalMode(s, s === 'chromaso' ? '/forum/18' : '/')
           }

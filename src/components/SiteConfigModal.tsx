@@ -23,6 +23,7 @@ interface SiteConfigModalProps {
   cloudStatus?: CloudSyncStatus;
   onClose: () => void;
   onStatusesUpdated: (sites: SiteSessionStatus[], cloud?: CloudSyncStatus) => void;
+  onRestoreLibrary?: () => Promise<void> | void;
   onOpenOriginalMode?: (site: SiteId) => void;
 }
 
@@ -34,6 +35,7 @@ export function SiteConfigModal({
   cloudStatus,
   onClose,
   onStatusesUpdated,
+  onRestoreLibrary,
   onOpenOriginalMode,
 }: SiteConfigModalProps) {
   const [activeSite, setActiveSite] = useState<SiteId>(initialSite);
@@ -281,22 +283,43 @@ export function SiteConfigModal({
     setRestoringCloud(true);
     setFeedback(null);
     try {
-      const res = await apiFetch('/api/cloud/restore', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-      });
-      const data = await res.json();
+      const [res] = await Promise.all([
+        apiFetch('/api/cloud/restore', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+        }),
+        Promise.resolve(onRestoreLibrary?.()),
+      ]);
+      const data = await res.json().catch(() => ({}));
       if (data?.sites) {
         onStatusesUpdated(data.sites, data.cloud);
       }
-      const activeCount = Array.isArray(data?.sites)
-        ? data.sites.filter((s: SiteSessionStatus) => Boolean(s.loggedInUser || s.hasCookies)).length
-        : 0;
+      if (!res.ok || !data?.ok) {
+        setFeedback({
+          ok: false,
+          text: data?.error || data?.cloud?.error || `云端恢复失败（HTTP ${res.status}）`,
+        });
+        return;
+      }
+      const activeSites = Array.isArray(data?.sites)
+        ? data.sites.filter((s: SiteSessionStatus) => Boolean(s.loggedInUser || s.hasCookies))
+        : [];
+      if (!data?.cloud?.tableReady) {
+        setFeedback({
+          ok: false,
+          text:
+            data?.cloud?.error ||
+            '当前访问地址尚未连接 Supabase 云端数据库（若您在手机打开的是分享链接，请确认已重新发布并同步 Secrets，或使用同一个开发预览链接）。',
+        });
+        return;
+      }
       setFeedback({
         ok: true,
-        text: data?.cloud?.tableReady
-          ? `已从云端重新加载三站持久凭证（当前已就绪 ${activeCount} 个书源）。`
-          : '已刷新当前内置共享会话状态。',
+        text: `已从云端恢复三站会话与统一书架（已就绪 ${activeSites.length} 个书源${
+          activeSites.length > 0
+            ? `：${activeSites.map((s: SiteSessionStatus) => s.name).join('、')}`
+            : ''
+        }）。`,
       });
     } catch {
       setFeedback({ ok: false, text: '云端恢复请求失败，请稍后重试' });
@@ -431,11 +454,11 @@ export function SiteConfigModal({
                     ? '内置个人云端持久登录已启用'
                     : cloudStatus?.error
                       ? '云端持久连接异常'
-                      : '内置跨设备共享会话已启用'}
+                      : '当前访问实例未接入云端数据库'}
                 </p>
                 <p
                   className={`text-[11px] leading-relaxed ${
-                    cloudStatus?.error
+                    cloudStatus?.error || !cloudStatus?.tableReady
                       ? 'text-red-700 dark:text-red-300'
                       : 'text-[var(--text-muted)]'
                   }`}
@@ -444,7 +467,7 @@ export function SiteConfigModal({
                     ? '爱丽丝书屋、M系镜像与 Pixiv 的登录会话已托管保存，重启或更换设备打开均自动恢复。'
                     : cloudStatus?.error
                       ? cloudStatus.error
-                      : '三站登录状态在当前服务所有设备间共享；配置服务端持久库与建表后可永久跨重启保存。'}
+                      : '当前访问的服务未读取到 Supabase 环境变量（若在手机打开分享链接，请在 AI Studio 重新部署并同步 Secrets，或改用同一开发预览地址）。'}
                 </p>
               </div>
             </div>

@@ -397,15 +397,13 @@ export async function handleReverseProxy(req: Request, res: Response): Promise<v
             schedulePersistSiteSession('chromaso');
           }
         } else if (!htmlText.includes('出错啦')) {
-          const $c = cheerio.load(htmlText);
-          const headerText = $c('.card-header').first().text().trim();
-          const userMatch = headerText.match(/^([^，,\n]+)[，,]/);
-          if (userMatch?.[1] && !userMatch[1].includes('新访客')) {
-            const nextUser = userMatch[1].trim();
-            if (vault.chromaso.loggedInUser !== nextUser) {
-              vault.chromaso.loggedInUser = nextUser;
-              schedulePersistSiteSession('chromaso');
-            }
+          const nextUser = extractChromasoUser(htmlText);
+          if (nextUser && vault.chromaso.loggedInUser !== nextUser) {
+            vault.chromaso.loggedInUser = nextUser;
+            schedulePersistSiteSession('chromaso');
+          } else if (vault.chromaso.loggedInUser === 'favorite_borderfavorite') {
+            vault.chromaso.loggedInUser = nextUser || '已登录';
+            schedulePersistSiteSession('chromaso');
           }
         }
       }
@@ -476,12 +474,24 @@ function extractChromasoUser(html: string): string | null {
   if (html.includes('你未登入') || html.includes('出错啦～')) return null;
   const $ = cheerio.load(html);
   const headerText = $('.card-header').first().text().trim();
-  const match = headerText.match(/^([^，,\n]+)[，,]/);
-  if (match?.[1] && !match[1].includes('新访客')) {
-    return match[1].trim();
+  const isGreeting =
+    headerText.includes('欢迎') || headerText.includes('上次') || headerText.includes('你好');
+  if (isGreeting) {
+    const match = headerText.match(/^([^，,\n]+)[，,]/);
+    const candidate = match?.[1]?.trim();
+    if (
+      candidate &&
+      !candidate.includes('新访客') &&
+      !candidate.includes('favorite_border')
+    ) {
+      return candidate;
+    }
   }
-  const userLink = $('a[href^="/author/"], a[href^="/user/"]').first().text().trim();
-  return userLink || null;
+  const navUser = $('nav a[href^="/user/"], header a[href^="/user/"]').first().text().trim();
+  if (navUser && !navUser.includes('favorite_border')) {
+    return navUser;
+  }
+  return null;
 }
 
 function extractChromasoError(html: string): string | null {
