@@ -219,6 +219,81 @@ function buildChromasoSearchQuery(rawQuery: string, boardLabel?: string): string
   return expr;
 }
 
+async function fetchChromasoCombinedQueryPage(
+  vault: UserSessionVault,
+  opts: {
+    queryExpr: string;
+    label: string;
+    page: number;
+    sortQuery: string;
+  }
+): Promise<{
+  text: string;
+  isChallenge: boolean;
+  labelFromPage: string;
+  emptyOverflowPage?: boolean;
+}> {
+  const { queryExpr, label, page, sortQuery } = opts;
+  const origin = getSiteOrigin(vault.chromaso.baseUrl);
+  const cacheKey = `${origin}:combo:${queryExpr}`;
+  const offset = (page - 1) * 30;
+
+  const cached = textSearchSessionCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now() && cached.searchPath) {
+    const res = await fetchFromSite(
+      vault,
+      'chromaso',
+      `${cached.searchPath}${offset > 0 ? `/+${offset}` : ''}${sortQuery}`
+    );
+    if (res.isChallenge) {
+      return { text: '', isChallenge: true, labelFromPage: label };
+    }
+    if (isChromasoSearchPageValid(res.status, res.text)) {
+      return { text: res.text, isChallenge: false, labelFromPage: label };
+    }
+    textSearchSessionCache.delete(cacheKey);
+  }
+
+  const qOutcome = await followChromasoQuery(
+    vault,
+    `/query?type=thread&query=${encodeURIComponent(queryExpr)}`
+  );
+  if (qOutcome.challenge) {
+    return { text: '', isChallenge: true, labelFromPage: label };
+  }
+
+  if (qOutcome.searchPath) {
+    setBoundedSessionCache(textSearchSessionCache, cacheKey, {
+      searchPath: qOutcome.searchPath,
+      tagLabel: label,
+      expiresAt: Date.now() + SEARCH_SESSION_TTL_MS,
+    });
+    if (page === 1 && !sortQuery && isChromasoSearchPageValid(200, qOutcome.firstPageHtml)) {
+      return { text: qOutcome.firstPageHtml, isChallenge: false, labelFromPage: label };
+    }
+    const pagedRes = await fetchFromSite(
+      vault,
+      'chromaso',
+      `${qOutcome.searchPath}${offset > 0 ? `/+${offset}` : ''}${sortQuery}`
+    );
+    return {
+      text: pagedRes.text,
+      isChallenge: pagedRes.isChallenge,
+      labelFromPage: label,
+    };
+  }
+
+  if (page > 1) {
+    return { text: '', isChallenge: false, labelFromPage: label, emptyOverflowPage: true };
+  }
+
+  return {
+    text: qOutcome.firstPageHtml,
+    isChallenge: false,
+    labelFromPage: label,
+  };
+}
+
 async function fetchChromasoTagPage(
   vault: UserSessionVault,
   opts: {
@@ -503,31 +578,56 @@ export async function getChromasoTagsCatalog(
   };
 }
 
+const CHROMASO_RELATIVE_TIME_TITLE_RE =
+  /^(?:刚刚|剛剛|昨天|前天|\d+\s*(?:秒|分钟|分鐘|小时|小時|天|周|週|个月|個月|年)前|\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\s+\d{1,2}:\d{2})?|(?:发布于|發佈於|最后回复|最後回覆|最新)[:：]?\s*.*)$/;
+
+function extractCleanChromasoAuthorText(anchor: ReturnType<cheerio.CheerioAPI>): string {
+  if (!anchor || anchor.length === 0) return '';
+  const clone = anchor.clone();
+  clone.find('.mm-21-ava, .mm-dual-ava, .mm-def-ava, .mm-ava, img, svg').remove();
+  return clone.text().replace(/\s+/g, ' ').trim();
+}
+
+function isValidChromasoTitleAnchor($: cheerio.CheerioAPI, el: cheerio.Cheerio<any>): string | null {
+  const href = (el.attr('href') || '').trim();
+  const match = href.match(/^\/thread\/(\d+)$/);
+  if (!match) return null;
+  if (el.find('time').length > 0) return null;
+  if (el.closest('tr.subordinate-row, .mm-ttm-fp, .mm-ttm-lp, td.d-sm-table-cell').length > 0) {
+    return null;
+  }
+  const clone = el.clone();
+  clone.find('.badge').remove();
+  const title = clone.text().replace(/\s+/g, ' ').trim();
+  if (!title || CHROMASO_RELATIVE_TIME_TITLE_RE.test(title)) {
+    return null;
+  }
+  return title;
+}
+
 function parseThreadList(
   vault: UserSessionVault,
   html: string,
-  defaultCategory: string
-): { items: UnifiedBook[]; hasMore: boolean; totalPages: number; pageTags: BookTag[] } {
+  defaultCategory: string,
+  fallbackAuthor?: { name: string; id?: string }
+): {
+  items: UnifiedBook[];
+  hasMore: boolean;
+  totalPages: number;
+  pageTags: BookTag[];
+  searchTotalCount?: number;
+  capHit: boolean;
+  capLimit?: number;
+} {
   const $ = cheerio.load(html);
   const origin = getSiteOrigin(vault.chromaso.baseUrl);
   const items: UnifiedBook[] = [];
   const seen = new Set<string>();
   const tagMap = new Map<string, BookTag>();
 
-  $('a[href^="/thread/"]').each((_i, el) => {
-    const href = $(el).attr('href') || '';
-    const match = href.match(/^\/thread\/(\d+)/);
-    if (!match) return;
-    const threadId = match[1];
-    if (seen.has(threadId)) return;
-
-    const title = $(el).text().replace(/\s+/g, ' ').trim();
-    if (!title) return;
-    seen.add(threadId);
-
-    const row = $(el).closest('tr, .list-group-item, .card, li');
+  const extractTagsFromContainer = (container: cheerio.Cheerio<any>): BookTag[] => {
     const tags: BookTag[] = [];
-    row.find('a[href^="/tag/"]').each((_ti, tagEl) => {
+    container.find('a[href^="/tag/"]').each((_ti, tagEl) => {
       const tagHref = $(tagEl).attr('href') || '';
       const tagId = tagHref.match(/\/tag\/(\d+)/)?.[1];
       const name = $(tagEl).clone().children().remove().end().text().replace(/^#/, '').trim();
@@ -539,34 +639,91 @@ function parseThreadList(
         }
       }
     });
+    return tags;
+  };
 
-    const rowCells = row.find('td');
+  // Primary pass: standard forum / tag / search / homepage table rows paired with subordinate-row
+  $('table tr:not(.subordinate-row)').each((_ri, trEl) => {
+    const mainRow = $(trEl);
+    if (mainRow.find('th').length > 0 && mainRow.find('td').length === 0) return;
+
+    let threadId = '';
+    let titleText = '';
+    let titleCell: cheerio.Cheerio<any> = mainRow.children('td').slice(0, 0);
+
+    mainRow.find('a[href^="/thread/"]').each((_ai, aEl) => {
+      if (threadId) return;
+      const anchor = $(aEl);
+      const validTitle = isValidChromasoTitleAnchor($, anchor);
+      if (!validTitle) return;
+      const m = (anchor.attr('href') || '').trim().match(/^\/thread\/(\d+)$/);
+      if (m) {
+        threadId = m[1];
+        titleText = validTitle;
+        titleCell = anchor.closest('td');
+      }
+    });
+
+    if (!threadId || seen.has(threadId)) return;
+    seen.add(threadId);
+
+    const subRow = mainRow.next('tr.subordinate-row');
+    const rowCells = mainRow.children('td');
+
+    const tags = extractTagsFromContainer(titleCell.length > 0 ? titleCell : mainRow);
+
+    // On homepage `/`, each row embeds the board badge (e.g. `灌水区`, `小说文字区`)
+    const badgeLabel = (titleCell.length > 0 ? titleCell : mainRow)
+      .find('span.badge, a.badge')
+      .first()
+      .text()
+      .replace(/\s+/g, ' ')
+      .trim();
+    const category = badgeLabel || defaultCategory;
+
+    // Reply count: numeric cell before the last-replier cell on >=3 column tables
     let replyCount: number | undefined;
-    let updatedAt = '';
-    if (rowCells.length >= 2) {
-      const replyText = rowCells.eq(rowCells.length - 2).text().trim();
-      const parsedReply = parseInt(replyText, 10);
-      if (!Number.isNaN(parsedReply)) replyCount = parsedReply;
-      updatedAt = rowCells.last().text().replace(/\s+/g, ' ').trim();
-    } else {
-      updatedAt =
-        row.find('time').first().text().trim() ||
-        row.find('.text-muted').last().text().trim();
+    if (rowCells.length >= 3) {
+      const replyCellText = rowCells.eq(rowCells.length - 2).text().trim();
+      if (/^\d+$/.test(replyCellText)) {
+        replyCount = parseInt(replyCellText, 10);
+      }
     }
 
-    const authorLink = row.find('a[href^="/author/"], a[href^="/user/"]').first();
-    const author = authorLink.text().trim() || '社区作者';
-    const authorHref = authorLink.attr('href') || '';
-    const authorId = authorHref.match(/\/(?:author|user)\/(\d+)/)?.[1];
+    // OP Author strictly from subRow `.mm-ttm-fp` first, never from Last Replier cell
+    let authorAnchor = subRow
+      .find('.mm-ttm-fp a[href^="/author/"], .mm-ttm-fp a[href^="/user/"]')
+      .first();
+    if (authorAnchor.length === 0) {
+      authorAnchor = mainRow
+        .find('.mm-ttm-fp a[href^="/author/"], .mm-ttm-fp a[href^="/user/"]')
+        .first();
+    }
+    if (authorAnchor.length === 0 && titleCell.length > 0) {
+      authorAnchor = titleCell.find('a[href^="/author/"], a[href^="/user/"]').first();
+    }
+    const extractedAuthor = extractCleanChromasoAuthorText(authorAnchor);
+    const author = extractedAuthor || fallbackAuthor?.name || '社区作者';
+    const authorHref = authorAnchor.attr('href') || '';
+    const authorId =
+      authorHref.match(/\/(?:author|user)\/(\d+)/)?.[1] ||
+      (!extractedAuthor ? fallbackAuthor?.id : undefined);
+
+    // Clean relative timestamp from `<time>` tags only
+    const updatedAt =
+      mainRow.find('time').first().text().replace(/\s+/g, ' ').trim() ||
+      subRow.find('.mm-ttm-lp time').first().text().replace(/\s+/g, ' ').trim() ||
+      subRow.find('.mm-ttm-fp time').first().text().replace(/\s+/g, ' ').trim() ||
+      '';
 
     items.push({
       id: threadId,
       source: 'chromaso',
       sourceName: 'M系镜像',
-      title: stripHtmlToText(title, '未命名主题'),
+      title: stripHtmlToText(titleText, '未命名主题'),
       author: stripHtmlToText(author, '社区作者'),
       authorId,
-      category: defaultCategory,
+      category,
       tags,
       summary:
         tags.length > 0
@@ -579,7 +736,46 @@ function parseThreadList(
     });
   });
 
-  // Accurately detect pagination & total pages from Bootstrap pagination list
+  // Fallback pass for non-table card/list layouts
+  if (items.length === 0) {
+    $('a[href^="/thread/"]').each((_i, el) => {
+      const anchor = $(el);
+      const titleText = isValidChromasoTitleAnchor($, anchor);
+      if (!titleText) return;
+      const match = (anchor.attr('href') || '').trim().match(/^\/thread\/(\d+)$/);
+      if (!match) return;
+      const threadId = match[1];
+      if (seen.has(threadId)) return;
+      seen.add(threadId);
+
+      const container = anchor.closest('.list-group-item, .card, li, div');
+      const tags = extractTagsFromContainer(container);
+      const authorAnchor = container.find('a[href^="/author/"], a[href^="/user/"]').first();
+      const author = extractCleanChromasoAuthorText(authorAnchor) || fallbackAuthor?.name || '社区作者';
+      const authorId = (authorAnchor.attr('href') || '').match(/\/(?:author|user)\/(\d+)/)?.[1];
+      const updatedAt = container.find('time').first().text().replace(/\s+/g, ' ').trim();
+
+      items.push({
+        id: threadId,
+        source: 'chromaso',
+        sourceName: 'M系镜像',
+        title: stripHtmlToText(titleText, '未命名主题'),
+        author: stripHtmlToText(author, '社区作者'),
+        authorId,
+        category: defaultCategory,
+        tags,
+        summary:
+          tags.length > 0
+            ? `标签：${tags.slice(0, 6).map((t) => `#${t.name}`).join(' · ')}`
+            : 'M系镜像社区连载与交流帖',
+        updatedAt: updatedAt || undefined,
+        sourcePath: `/thread/${threadId}`,
+        externalUrl: `${origin}/thread/${threadId}`,
+      });
+    });
+  }
+
+  // Detect pagination & total pages from Bootstrap pagination list
   let maxPage = 1;
   let activePage = 1;
   $('.pagination li').each((_i, li) => {
@@ -593,11 +789,24 @@ function parseThreadList(
     $('.pagination li.active').next('li:not(.disabled)').find('a').length > 0 ||
     $('a[rel="next"], .pagination a:contains("下一页"), .pagination a:contains("下一頁"), .pagination a:contains("»")').length > 0;
 
+  // Detect search total & 400-thread cap alert on `/search/:id`
+  const alertAndMetaText = $('.alert, .card-header, .card-body > p, .text-muted')
+    .text()
+    .replace(/\s+/g, ' ');
+  const searchCountMatch = alertAndMetaText.match(/共[搜檢]索到\s*(\d+)\s*[个個]主[题題]/);
+  const searchTotalCount = searchCountMatch ? parseInt(searchCountMatch[1], 10) : undefined;
+  const capMatch = $('.alert').text().match(/前\s*(\d+)\s*[个個]/);
+  const capHit = Boolean(capMatch) || /只[显顯]示前\s*400/.test(alertAndMetaText);
+  const capLimit = capHit ? (capMatch ? parseInt(capMatch[1], 10) : 400) : undefined;
+
   return {
     items,
-    hasMore: hasExplicitNext || activePage < maxPage,
+    hasMore: items.length > 0 && (hasExplicitNext || activePage < maxPage),
     totalPages: maxPage,
     pageTags: Array.from(tagMap.values()),
+    searchTotalCount,
+    capHit,
+    capLimit,
   };
 }
 
@@ -622,6 +831,8 @@ export interface ChromasoBrowseFilters {
   page?: number;
   tagId?: string;
   tagName?: string;
+  status?: string;
+  originalOnly?: boolean;
   sort?: string;
   q?: string;
   minWords?: number;
@@ -743,7 +954,8 @@ async function enrichAndFilterChromasoWordCounts(
         continue;
       }
       const enrichedSummary =
-        measured.summarySnippet && item.summary === 'M系镜像社区连载与交流帖'
+        measured.summarySnippet &&
+        (item.summary === 'M系镜像社区连载与交流帖' || item.summary.startsWith('标签：'))
           ? measured.summarySnippet
           : item.summary;
       kept.push({
@@ -769,14 +981,34 @@ export async function browseChromaso(
   const sortQuery = filters.sort ? `?sort=${encodeURIComponent(filters.sort)}` : '';
 
   try {
+    const allTags = await getAllChromasoTags(vault);
+    const findOfficialTagName = (preferredId: string, fallbackNorm: string, fallbackLiteral: string) =>
+      allTags.find((t) => t.id === preferredId)?.name ||
+      allTags.find((t) => normalizeForTagMatch(t.name) === normalizeForTagMatch(fallbackNorm))?.name ||
+      fallbackLiteral;
+
     let resolvedTagId = filters.tagId;
-    const resolvedTagName = filters.tagName?.trim() || undefined;
-    if (!filters.q && !resolvedTagId && resolvedTagName) {
-      const allTags = await getAllChromasoTags(vault);
+    let resolvedTagName = filters.tagName?.trim() || undefined;
+    if (resolvedTagId && !resolvedTagName) {
+      resolvedTagName = allTags.find((t) => t.id === resolvedTagId)?.name;
+    } else if (!resolvedTagId && resolvedTagName) {
       const norm = normalizeForTagMatch(resolvedTagName);
       const found = allTags.find((t) => normalizeForTagMatch(t.name) === norm);
-      if (found?.id) resolvedTagId = found.id;
+      if (found?.id) {
+        resolvedTagId = found.id;
+        resolvedTagName = found.name;
+      }
     }
+
+    const statusTagName =
+      filters.status === 'finished'
+        ? findOfficialTagName('11', '已完结', '已完結')
+        : filters.status === 'ongoing'
+          ? findOfficialTagName('10', '连载中', '連載中')
+          : undefined;
+    const originalTagName = filters.originalOnly
+      ? findOfficialTagName('15', '原创', '原創')
+      : undefined;
 
     const isKeywordSearchOrFallback = Boolean(filters.q?.trim()) || (!resolvedTagId && Boolean(resolvedTagName));
     const effectiveMinWords =
@@ -786,11 +1018,18 @@ export async function browseChromaso(
           ? 1000
           : 0;
 
+    // 1. Keyword search (optionally combined with board scope / status / original tags)
     if (filters.q?.trim()) {
       const scopedBoardLabel =
         filters.searchScope === 'board' && board !== 'home' ? boardObj.label : undefined;
+      const extraTagTokens: string[] = [];
+      if (scopedBoardLabel) extraTagTokens.push(`#${scopedBoardLabel}`);
+      if (statusTagName) extraTagTokens.push(`#${statusTagName}`);
+      if (originalTagName) extraTagTokens.push(`#${originalTagName}`);
+
       const searchRes = await searchChromaso(vault, filters.q.trim(), page, {
         boardLabel: scopedBoardLabel,
+        extraTagTokens,
         sort: filters.sort,
       });
       const filtered = await enrichAndFilterChromasoWordCounts(
@@ -798,16 +1037,21 @@ export async function browseChromaso(
         searchRes.items,
         effectiveMinWords
       );
+      const labelParts = [`搜索：${filters.q.trim()}`];
+      if (scopedBoardLabel) labelParts.push(scopedBoardLabel);
+      if (filters.status === 'finished') labelParts.push('已完结');
+      else if (filters.status === 'ongoing') labelParts.push('连载中');
+      if (filters.originalOnly) labelParts.push('仅原创');
+
       return {
         source: 'chromaso',
         sourceName: 'M系镜像',
-        boardLabel: scopedBoardLabel
-          ? `搜索：${filters.q.trim()}（${scopedBoardLabel}）`
-          : `搜索：${filters.q.trim()}`,
+        boardLabel: labelParts.join(' · '),
         items: filtered.items,
         page,
         total: searchRes.total,
         totalIsEstimate: searchRes.totalIsEstimate,
+        totalPages: searchRes.total ? Math.max(1, Math.ceil(searchRes.total / 30)) : undefined,
         hasMore: Boolean(searchRes.hasMore),
         filteredOutCount: filtered.filteredOutCount,
         appliedMinWords: effectiveMinWords,
@@ -818,7 +1062,107 @@ export async function browseChromaso(
     }
 
     const offset = (page - 1) * 30;
+    const hasBoardScopeOnTag = filters.searchScope === 'board' && board !== 'home';
+    const hasStackedTagFilters = Boolean(statusTagName || originalTagName || (resolvedTagId && hasBoardScopeOnTag));
 
+    // 2. Stacked multi-tag query (tag/board + 连载中/已完结 + 仅看原创) via `/query?type=thread&query=#A #B`
+    if (hasStackedTagFilters && (resolvedTagId || resolvedTagName || board !== 'home' || statusTagName || originalTagName)) {
+      const queryTokens: string[] = [];
+      if (resolvedTagId && resolvedTagName) {
+        queryTokens.push(`#${resolvedTagName}`);
+      } else if (resolvedTagName) {
+        queryTokens.push(buildChromasoSearchQuery(resolvedTagName));
+      }
+      if ((hasBoardScopeOnTag || !resolvedTagId) && board !== 'home') {
+        const boardTag = allTags.find((t) => normalizeForTagMatch(t.name) === normalizeForTagMatch(boardObj.label))?.name || boardObj.label;
+        queryTokens.push(`#${boardTag}`);
+      }
+      if (statusTagName) queryTokens.push(`#${statusTagName}`);
+      if (originalTagName) queryTokens.push(`#${originalTagName}`);
+
+      const queryExpr = queryTokens.join(' ');
+      const labelParts: string[] = [];
+      if (resolvedTagName) labelParts.push(`#${resolvedTagName}`);
+      else if (board !== 'home') labelParts.push(boardObj.label);
+      if (resolvedTagName && hasBoardScopeOnTag) labelParts.push(boardObj.label);
+      if (filters.status === 'finished') labelParts.push('已完结');
+      else if (filters.status === 'ongoing') labelParts.push('连载中');
+      if (filters.originalOnly) labelParts.push('仅原创');
+      const combinedLabel = labelParts.join(' · ') || '组合筛选';
+
+      const comboOutcome = await fetchChromasoCombinedQueryPage(vault, {
+        queryExpr,
+        label: combinedLabel,
+        page,
+        sortQuery,
+      });
+
+      if (comboOutcome.isChallenge) {
+        return {
+          source: 'chromaso',
+          sourceName: 'M系镜像',
+          boardLabel: combinedLabel,
+          items: [],
+          page,
+          hasMore: false,
+          boards: CHROMASO_BOARDS,
+          challengeRequired: true,
+          challengeMessage: 'M系镜像当前需要人机校验，请在「书源与账号」中配置 Cookie。',
+        };
+      }
+
+      if (comboOutcome.emptyOverflowPage) {
+        return {
+          source: 'chromaso',
+          sourceName: 'M系镜像',
+          boardLabel: combinedLabel,
+          items: [],
+          page,
+          total: 0,
+          totalPages: 1,
+          hasMore: false,
+          filteredOutCount: 0,
+          appliedMinWords: effectiveMinWords,
+          boards: CHROMASO_BOARDS,
+        };
+      }
+
+      const parsed = parseThreadList(vault, comboOutcome.text, combinedLabel);
+      const filtered = await enrichAndFilterChromasoWordCounts(
+        vault,
+        parsed.items,
+        effectiveMinWords
+      );
+      const total =
+        parsed.capHit
+          ? parsed.capLimit || 400
+          : typeof parsed.searchTotalCount === 'number'
+            ? parsed.searchTotalCount
+            : parsed.totalPages > 1
+              ? parsed.totalPages * 30
+              : parsed.items.length;
+
+      return {
+        source: 'chromaso',
+        sourceName: 'M系镜像',
+        boardLabel: combinedLabel,
+        items: filtered.items,
+        page,
+        total,
+        totalIsEstimate: !parsed.capHit && typeof parsed.searchTotalCount !== 'number' && parsed.totalPages > 1,
+        totalPages: parsed.totalPages,
+        hasMore: parsed.hasMore,
+        capLimit: parsed.capHit ? parsed.capLimit || 400 : undefined,
+        capReason: parsed.capHit
+          ? '受 M系镜像原站搜索接口上限限制，单次最多返回前 400 条主题（14 页）。建议继续叠加其他条件缩小范围。'
+          : undefined,
+        filteredOutCount: filtered.filteredOutCount,
+        appliedMinWords: effectiveMinWords,
+        boards: CHROMASO_BOARDS,
+      };
+    }
+
+    // 3. Single Tag Browse (`/tag/:id` -> follows `全部主题（N）` query when > 100)
     if (resolvedTagId || resolvedTagName) {
       const tagOutcome = await fetchChromasoTagPage(vault, {
         tagId: resolvedTagId,
@@ -857,23 +1201,29 @@ export async function browseChromaso(
         };
       }
 
-      const { items: rawItems, hasMore, totalPages } = parseThreadList(
-        vault,
-        tagOutcome.text,
-        tagOutcome.labelFromPage
-      );
+      const parsed = parseThreadList(vault, tagOutcome.text, tagOutcome.labelFromPage);
       const filtered = await enrichAndFilterChromasoWordCounts(
         vault,
-        rawItems,
+        parsed.items,
         effectiveMinWords
       );
-      const total =
+
+      const upstreamTotal =
         typeof tagOutcome.totalCount === 'number'
           ? tagOutcome.totalCount
-          : totalPages > 1
-            ? totalPages * 30
-            : rawItems.length;
-      const totalIsEstimate = typeof tagOutcome.totalCount !== 'number' && totalPages > 1;
+          : parsed.searchTotalCount;
+      const capHit =
+        parsed.capHit ||
+        (typeof upstreamTotal === 'number' && upstreamTotal > 400 && parsed.totalPages <= 14);
+      const capLimit = capHit ? parsed.capLimit || 400 : undefined;
+      const total = capHit
+        ? capLimit!
+        : typeof upstreamTotal === 'number'
+          ? upstreamTotal
+          : parsed.totalPages > 1
+            ? parsed.totalPages * 30
+            : parsed.items.length;
+      const totalIsEstimate = !capHit && typeof upstreamTotal !== 'number' && parsed.totalPages > 1;
 
       return {
         source: 'chromaso',
@@ -883,14 +1233,22 @@ export async function browseChromaso(
         page,
         total,
         totalIsEstimate,
-        totalPages,
-        hasMore,
+        totalPages: parsed.totalPages,
+        hasMore: parsed.hasMore,
+        upstreamTotal: capHit ? upstreamTotal : undefined,
+        capLimit,
+        capReason: capHit
+          ? `M系镜像原站标签搜索最多只返回前 ${capLimit} 部（${parsed.totalPages} 页）${
+              upstreamTotal ? `，该标签原站累计共有 ${upstreamTotal.toLocaleString()} 部主题` : ''
+            }。可叠加下方「仅当前版块」「连载中 / 已完结」或「仅看原创」细分查看其余分卷。`
+          : undefined,
         filteredOutCount: filtered.filteredOutCount,
         appliedMinWords: effectiveMinWords,
         boards: CHROMASO_BOARDS,
       };
     }
 
+    // 4. Direct Forum / Homepage List (`/forum/:id` or `/`)
     const path =
       board === 'home'
         ? offset > 0
@@ -959,7 +1317,7 @@ export async function searchChromaso(
   vault: UserSessionVault,
   query: string,
   page = 1,
-  opts?: { boardLabel?: string; sort?: string }
+  opts?: { boardLabel?: string; extraTagTokens?: string[]; sort?: string }
 ): Promise<SiteSearchResult> {
   try {
     const allTags = await getAllChromasoTags(vault);
@@ -967,9 +1325,18 @@ export async function searchChromaso(
     const origin = getSiteOrigin(vault.chromaso.baseUrl);
     const offset = (page - 1) * 30;
     const sortQuery = opts?.sort ? `?sort=${encodeURIComponent(opts.sort)}` : '';
-    const effectiveQuery = buildChromasoSearchQuery(query, opts?.boardLabel);
+    const extraTokens = opts?.extraTagTokens?.length
+      ? opts.extraTagTokens
+      : opts?.boardLabel
+        ? [`#${opts.boardLabel}`]
+        : [];
+    const baseExpr = buildChromasoSearchQuery(query);
+    const effectiveQuery =
+      extraTokens.length > 0
+        ? `${extraTokens.join(' ')} ${/\bOR\b|\|\|/i.test(baseExpr) && !baseExpr.startsWith('(') ? `(${baseExpr})` : baseExpr}`
+        : baseExpr;
 
-    const matchedTags = opts?.boardLabel
+    const matchedTags = extraTokens.length > 0
       ? []
       : allTags
           .filter((t) => normalizeForTagMatch(t.name) === normQuery)
@@ -1165,7 +1532,7 @@ export async function getChromasoAuthorProfile(
 
   const $ = cheerio.load(res.text);
   const name = $('h1').first().text().trim() || `作者 #${authorId}`;
-  const { items } = parseThreadList(vault, res.text, '作者主题');
+  const { items } = parseThreadList(vault, res.text, '作者主题', { name, id: authorId });
 
   return {
     source: 'chromaso',
@@ -1552,7 +1919,7 @@ function parsePostsFromThreadHtml(html: string): {
       .first();
     const authorAnchor =
       primaryAuthorAnchor.length > 0 ? primaryAuthorAnchor : fallbackAuthorAnchor;
-    const author = authorAnchor.text().trim() || '匿名书友';
+    const author = extractCleanChromasoAuthorText(authorAnchor) || '匿名书友';
     const authorId = (authorAnchor.attr('href') || '').match(/\/(?:author|user)\/(\d+)/)?.[1];
     const rawAvatar = postEl.find('img.mm-img-ava').attr('src');
     const avatarUrl = rawAvatar

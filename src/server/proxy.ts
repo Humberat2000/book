@@ -7,6 +7,8 @@ import {
   getOrCreateSession,
   getSiteOrigin,
   ingestSetCookies,
+  persistSiteSessionNow,
+  schedulePersistSiteSession,
   type UserSessionVault,
 } from './sessionStore.ts';
 import type { SiteId } from './types.ts';
@@ -322,10 +324,14 @@ export async function handleReverseProxy(req: Request, res: Response): Promise<v
   let body: BodyInit | undefined;
   if (method !== 'GET' && method !== 'HEAD') {
     if (Buffer.isBuffer(req.body)) {
-      body = new Uint8Array(req.body);
+      if (req.body.length > 0) {
+        body = new Uint8Array(req.body);
+      }
     } else if (typeof req.body === 'string') {
-      body = req.body;
-    } else if (req.body && typeof req.body === 'object') {
+      if (req.body.length > 0) {
+        body = req.body;
+      }
+    } else if (req.body && typeof req.body === 'object' && Object.keys(req.body).length > 0) {
       if (contentType?.includes('application/x-www-form-urlencoded')) {
         body = new URLSearchParams(req.body as Record<string, string>).toString();
       } else {
@@ -386,13 +392,20 @@ export async function handleReverseProxy(req: Request, res: Response): Promise<v
 
       if (site === 'chromaso') {
         if (htmlText.includes('你未登入')) {
-          vault.chromaso.loggedInUser = null;
+          if (vault.chromaso.loggedInUser !== null) {
+            vault.chromaso.loggedInUser = null;
+            schedulePersistSiteSession('chromaso');
+          }
         } else if (!htmlText.includes('出错啦')) {
           const $c = cheerio.load(htmlText);
           const headerText = $c('.card-header').first().text().trim();
           const userMatch = headerText.match(/^([^，,\n]+)[，,]/);
           if (userMatch?.[1] && !userMatch[1].includes('新访客')) {
-            vault.chromaso.loggedInUser = userMatch[1].trim();
+            const nextUser = userMatch[1].trim();
+            if (vault.chromaso.loggedInUser !== nextUser) {
+              vault.chromaso.loggedInUser = nextUser;
+              schedulePersistSiteSession('chromaso');
+            }
           }
         }
       }
@@ -413,12 +426,23 @@ export async function handleReverseProxy(req: Request, res: Response): Promise<v
     if (site === 'alicesw' && /application\/json/i.test(upstreamCt)) {
       try {
         const json = JSON.parse(buf.toString('utf8'));
-        const token = json?.data?.token || json?.token;
+        const token = json?.data?.tokens?.access_token || json?.data?.token || json?.token;
+        const refreshToken = json?.data?.tokens?.refresh_token || json?.data?.refresh_token;
         if (token) {
           vault.alicesw.bearerToken = String(token);
           vault.alicesw.cookies['token'] = String(token);
+          if (refreshToken) {
+            vault.alicesw.cookies['refresh_token'] = String(refreshToken);
+          }
           const u = json?.data?.user?.nickname || json?.data?.user?.username;
           if (u) vault.alicesw.loggedInUser = String(u);
+          schedulePersistSiteSession('alicesw');
+        } else if (check.url.pathname.includes('/auth/logout') && upstreamRes.ok) {
+          vault.alicesw.bearerToken = undefined;
+          delete vault.alicesw.cookies['token'];
+          delete vault.alicesw.cookies['refresh_token'];
+          vault.alicesw.loggedInUser = null;
+          schedulePersistSiteSession('alicesw');
         }
       } catch {
         // ignore non-json
@@ -468,12 +492,72 @@ function extractChromasoError(html: string): string | null {
   return alertErr || null;
 }
 
+export async function fetchAliceswCaptcha(vault: UserSessionVault): Promise<{
+  ok: boolean;
+  captchaId?: string;
+  image?: string;
+  message?: string;
+}> {
+  const originStr = getSiteOrigin(vault.alicesw.baseUrl);
+  const cookieHeader = buildCookieHeader(vault, 'alicesw');
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    let res: globalThis.Response;
+    try {
+      res = await fetch(`${originStr}/api/v1/auth/captcha`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'User-Agent': vault.alicesw.userAgent,
+          Referer: `${originStr}/login`,
+          Origin: originStr,
+          ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+        },
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    const getSetCookieFn = (res.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
+    const setCookies = typeof getSetCookieFn === 'function' ? getSetCookieFn.call(res.headers) : [];
+    if (setCookies.length > 0) ingestSetCookies(vault, 'alicesw', setCookies);
+
+    const data = await res.json().catch(() => ({}));
+    const captchaId = data?.data?.captcha_id || data?.captcha_id;
+    const image = data?.data?.image || data?.image;
+    if (res.ok && captchaId && image) {
+      return {
+        ok: true,
+        captchaId: String(captchaId),
+        image: String(image),
+      };
+    }
+    return {
+      ok: false,
+      message: data?.error || data?.message || `获取图片验证码失败（HTTP ${res.status}）`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? `获取图片验证码失败：${err.message}` : '获取图片验证码失败',
+    };
+  }
+}
+
 export async function loginToUpstreamSite(
   vault: UserSessionVault,
   site: SiteId,
   username: string,
-  password: string
-): Promise<{ ok: boolean; message: string; loggedInUser?: string | null }> {
+  password: string,
+  extra?: { captchaId?: string; captchaAnswer?: string }
+): Promise<{
+  ok: boolean;
+  message: string;
+  loggedInUser?: string | null;
+  captchaRequired?: boolean;
+}> {
   const originStr = getSiteOrigin(vault[site].baseUrl);
   if (site === 'chromaso') {
     // Seed initial mirror cookies (e.g. mazomirror_conf) before submitting login form
@@ -546,15 +630,17 @@ export async function loginToUpstreamSite(
     if (homeRes.ok && !homeHtml.includes('你未登入') && !homeHtml.includes('出错啦～')) {
       const detectedUser = extractChromasoUser(homeHtml) || username;
       vault.chromaso.loggedInUser = detectedUser;
+      await persistSiteSessionNow('chromaso');
       return {
         ok: true,
-        message: `M系镜像已登录（${detectedUser}），页面数据与书架状态已同步`,
+        message: `M系镜像已登录（${detectedUser}），页面数据与书架状态已同步保存`,
         loggedInUser: detectedUser,
       };
     }
 
     const fallbackErr = extractChromasoError(homeHtml) || extractChromasoError(text);
     vault.chromaso.loggedInUser = null;
+    await persistSiteSessionNow('chromaso');
     return {
       ok: false,
       message:
@@ -566,48 +652,68 @@ export async function loginToUpstreamSite(
 
   if (site === 'alicesw') {
     const cookieHeader = buildCookieHeader(vault, site);
+    const captchaId = typeof extra?.captchaId === 'string' ? extra.captchaId.trim() : '';
+    const captchaAnswer = typeof extra?.captchaAnswer === 'string' ? extra.captchaAnswer.trim().toUpperCase() : '';
+    const payload: Record<string, string> = {
+      email: username.trim(),
+      password,
+    };
+    if (captchaId) payload.captcha_id = captchaId;
+    if (captchaAnswer) payload.captcha_answer = captchaAnswer;
+
     const res = await fetch(`${originStr}/api/v1/auth/login`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        Accept: 'application/json',
         'User-Agent': vault[site].userAgent,
-        Referer: `${originStr}/`,
+        Referer: `${originStr}/login`,
         Origin: originStr,
         ...(cookieHeader ? { Cookie: cookieHeader } : {}),
       },
-      body: JSON.stringify({ username, email: username, password }),
+      body: JSON.stringify(payload),
     });
     const getSetCookieFn = (res.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
     const setCookies = typeof getSetCookieFn === 'function' ? getSetCookieFn.call(res.headers) : [];
     if (setCookies.length > 0) ingestSetCookies(vault, site, setCookies);
     const data = await res.json().catch(() => ({}));
-    const token = data?.data?.token || data?.token;
+    const token = data?.data?.tokens?.access_token || data?.data?.token || data?.token;
+    const refreshToken = data?.data?.tokens?.refresh_token || data?.data?.refresh_token;
     if (res.ok && (data?.code === 0 || data?.code === 200 || token)) {
       if (token) {
         vault.alicesw.bearerToken = String(token);
         vault.alicesw.cookies['token'] = String(token);
       }
+      if (refreshToken) {
+        vault.alicesw.cookies['refresh_token'] = String(refreshToken);
+      }
       const displayUser =
-        data?.data?.user?.nickname || data?.data?.user?.username || username;
+        data?.data?.user?.nickname || data?.data?.user?.username || username.trim();
       vault.alicesw.loggedInUser = displayUser;
+      await persistSiteSessionNow('alicesw');
       return {
         ok: true,
-        message: `爱丽丝书屋已登录（${displayUser}），云端书架与喜欢记录已同步`,
+        message: `爱丽丝书屋已登录（${displayUser}），会话与云端书架已自动保存`,
         loggedInUser: displayUser,
       };
     }
     const rawErr = data?.error || data?.message;
+    const isCaptchaError =
+      data?.message === 'CAPTCHA_INVALID' ||
+      (typeof rawErr === 'string' && rawErr.includes('验证码'));
     if (typeof rawErr === 'string' && rawErr.includes('邮箱')) {
       return {
         ok: false,
         message: `爱丽丝书屋需使用注册邮箱登录（${rawErr}）`,
         loggedInUser: null,
+        captchaRequired: isCaptchaError,
       };
     }
     return {
       ok: false,
-      message: rawErr || '登录失败，请核对爱丽丝书屋注册邮箱与密码（或切换原站完整模式登录）',
+      message: rawErr || '登录失败，请核对爱丽丝书屋注册邮箱、密码与图片验证码（或切换原站完整模式登录）',
       loggedInUser: null,
+      captchaRequired: isCaptchaError,
     };
   }
 

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   Check,
+  Cloud,
   Copy,
   ExternalLink,
   Globe,
@@ -14,13 +15,14 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiFetch';
-import type { SiteId, SiteSessionStatus } from '../types/novel';
+import type { CloudSyncStatus, SiteId, SiteSessionStatus } from '../types/novel';
 
 interface SiteConfigModalProps {
   initialSite?: SiteId;
   sites: SiteSessionStatus[];
+  cloudStatus?: CloudSyncStatus;
   onClose: () => void;
-  onStatusesUpdated: (sites: SiteSessionStatus[]) => void;
+  onStatusesUpdated: (sites: SiteSessionStatus[], cloud?: CloudSyncStatus) => void;
   onOpenOriginalMode?: (site: SiteId) => void;
 }
 
@@ -29,6 +31,7 @@ type GuideTab = 'pc' | 'android' | 'ios';
 export function SiteConfigModal({
   initialSite = 'alicesw',
   sites,
+  cloudStatus,
   onClose,
   onStatusesUpdated,
   onOpenOriginalMode,
@@ -41,9 +44,15 @@ export function SiteConfigModal({
   const [userAgent, setUserAgent] = useState(current?.hasCustomUserAgent ? current.userAgent : '');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [captchaId, setCaptchaId] = useState('');
+  const [captchaImage, setCaptchaImage] = useState('');
+  const [captchaAnswer, setCaptchaAnswer] = useState('');
+  const [captchaLoading, setCaptchaLoading] = useState(false);
+  const [captchaError, setCaptchaError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [loggingIn, setLoggingIn] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [restoringCloud, setRestoringCloud] = useState(false);
   const [guideTab, setGuideTab] = useState<GuideTab>('pc');
 
   // Cross-device 6-char single-use pairing code state
@@ -61,6 +70,29 @@ export function SiteConfigModal({
     site?: SiteId;
   } | null>(null);
 
+  const loadAliceswCaptcha = async () => {
+    setCaptchaLoading(true);
+    setCaptchaError(null);
+    try {
+      const res = await apiFetch('/api/sites/captcha/alicesw', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data?.ok && data.captchaId && data.image) {
+        setCaptchaId(String(data.captchaId));
+        setCaptchaImage(String(data.image));
+        setCaptchaAnswer('');
+      } else {
+        setCaptchaError(data?.message || '获取图片验证码失败，请点击重试');
+      }
+    } catch {
+      setCaptchaError('获取图片验证码失败，请检查网络连接');
+    } finally {
+      setCaptchaLoading(false);
+    }
+  };
+
   useEffect(() => {
     const found = sites.find((s) => s.source === activeSite);
     if (found) {
@@ -71,6 +103,12 @@ export function SiteConfigModal({
     }
   }, [sites, activeSite]);
 
+  useEffect(() => {
+    if (activeSite === 'alicesw') {
+      void loadAliceswCaptcha();
+    }
+  }, [activeSite]);
+
   const switchSite = (site: SiteId) => {
     setActiveSite(site);
     const found = sites.find((s) => s.source === site);
@@ -79,6 +117,8 @@ export function SiteConfigModal({
     setUserAgent(found?.hasCustomUserAgent ? found.userAgent : '');
     setUsername('');
     setPassword('');
+    setCaptchaAnswer('');
+    setCaptchaError(null);
     setFeedback(null);
   };
 
@@ -120,7 +160,7 @@ export function SiteConfigModal({
       if (!res.ok) {
         setFeedback({ ok: false, text: data.error || '保存失败' });
       } else {
-        onStatusesUpdated(data.sites);
+        onStatusesUpdated(data.sites, data.cloud);
         setRawCookie('');
         const prefix = data.extractedFromCurl
           ? '已自动识别 cURL 命令并保存 Cookie 与 UA，'
@@ -180,25 +220,41 @@ export function SiteConfigModal({
   const handleDirectLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!username.trim() || !password) return;
+    if (activeSite === 'alicesw' && (!captchaId || !captchaAnswer.trim())) {
+      setFeedback({ ok: false, text: '请先输入右侧图片验证码' });
+      return;
+    }
     setLoggingIn(true);
     setFeedback(null);
     try {
       const res = await apiFetch(`/api/sites/login/${activeSite}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: username.trim(), password }),
+        body: JSON.stringify({
+          username: username.trim(),
+          password,
+          ...(activeSite === 'alicesw'
+            ? { captchaId, captchaAnswer: captchaAnswer.trim().toUpperCase() }
+            : {}),
+        }),
       });
       const data = await res.json();
-      if (data.sites) onStatusesUpdated(data.sites);
+      if (data.sites) onStatusesUpdated(data.sites, data.cloud);
       setFeedback({
         ok: Boolean(data.ok),
         text: data.message || (data.ok ? '登录成功' : '登录失败'),
       });
       if (data.ok) {
         setPassword('');
+        setCaptchaAnswer('');
+      } else if (activeSite === 'alicesw') {
+        void loadAliceswCaptcha();
       }
     } catch {
       setFeedback({ ok: false, text: '登录请求失败，请检查网络连接' });
+      if (activeSite === 'alicesw') {
+        void loadAliceswCaptcha();
+      }
     } finally {
       setLoggingIn(false);
     }
@@ -214,10 +270,38 @@ export function SiteConfigModal({
         body: JSON.stringify({ site: activeSite, clearCookies: true }),
       });
       const data = await res.json();
-      if (data.sites) onStatusesUpdated(data.sites);
-      setFeedback({ ok: true, text: '已清除该书源的本地隔离 Cookie 与登录状态。' });
+      if (data.sites) onStatusesUpdated(data.sites, data.cloud);
+      setFeedback({ ok: true, text: '已清除该书源凭证，并同步更新云端持久记录。' });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleRestoreFromCloud = async () => {
+    setRestoringCloud(true);
+    setFeedback(null);
+    try {
+      const res = await apiFetch('/api/cloud/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = await res.json();
+      if (data?.sites) {
+        onStatusesUpdated(data.sites, data.cloud);
+      }
+      const activeCount = Array.isArray(data?.sites)
+        ? data.sites.filter((s: SiteSessionStatus) => Boolean(s.loggedInUser || s.hasCookies)).length
+        : 0;
+      setFeedback({
+        ok: true,
+        text: data?.cloud?.tableReady
+          ? `已从云端重新加载三站持久凭证（当前已就绪 ${activeCount} 个书源）。`
+          : '已刷新当前内置共享会话状态。',
+      });
+    } catch {
+      setFeedback({ ok: false, text: '云端恢复请求失败，请稍后重试' });
+    } finally {
+      setRestoringCloud(false);
     }
   };
 
@@ -338,6 +422,43 @@ export function SiteConfigModal({
         </div>
 
         <div className="flex-1 space-y-5 overflow-y-auto p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-xs">
+            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+              <Cloud className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent-primary)]" aria-hidden="true" />
+              <div className="min-w-0 space-y-0.5">
+                <p className="font-medium text-[var(--text-ink)]">
+                  {cloudStatus?.tableReady
+                    ? '内置个人云端持久登录已启用'
+                    : cloudStatus?.error
+                      ? '云端持久连接异常'
+                      : '内置跨设备共享会话已启用'}
+                </p>
+                <p
+                  className={`text-[11px] leading-relaxed ${
+                    cloudStatus?.error
+                      ? 'text-red-700 dark:text-red-300'
+                      : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  {cloudStatus?.tableReady
+                    ? '爱丽丝书屋、M系镜像与 Pixiv 的登录会话已托管保存，重启或更换设备打开均自动恢复。'
+                    : cloudStatus?.error
+                      ? cloudStatus.error
+                      : '三站登录状态在当前服务所有设备间共享；配置服务端持久库与建表后可永久跨重启保存。'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleRestoreFromCloud()}
+              disabled={restoringCloud}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-ink)] hover:border-[var(--accent-primary)] disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`h-3 w-3 ${restoringCloud ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>{restoringCloud ? '恢复中...' : '从云端刷新恢复'}</span>
+            </button>
+          </div>
+
           {feedback && (
             <div
               className={`flex items-start gap-2.5 rounded-xl border px-4 py-3 text-xs ${
@@ -637,9 +758,62 @@ export function SiteConfigModal({
                     className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-xs text-[var(--text-ink)] focus:border-[var(--accent-primary)] focus:outline-none"
                   />
                 </div>
+                {activeSite === 'alicesw' && (
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <input
+                        type="text"
+                        value={captchaAnswer}
+                        onChange={(e) => setCaptchaAnswer(e.target.value.toUpperCase())}
+                        placeholder="输入图片验证码"
+                        autoComplete="off"
+                        autoCapitalize="characters"
+                        spellCheck={false}
+                        maxLength={8}
+                        className="font-mono-num min-w-[140px] flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-xs uppercase tracking-widest text-[var(--text-ink)] focus:border-[var(--accent-primary)] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void loadAliceswCaptcha()}
+                        disabled={captchaLoading}
+                        title="点击刷新图片验证码"
+                        className="flex h-[36px] min-w-[110px] cursor-pointer items-center justify-center overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-white px-1.5 hover:border-[var(--accent-primary)] disabled:opacity-60 shrink-0"
+                      >
+                        {captchaImage ? (
+                          <img
+                            src={captchaImage}
+                            alt="爱丽丝书屋图片验证码"
+                            className="h-8 w-auto object-contain"
+                          />
+                        ) : (
+                          <span className="text-[11px] text-slate-500">
+                            {captchaLoading ? '加载中...' : '点击获取'}
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void loadAliceswCaptcha()}
+                        disabled={captchaLoading}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-2 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--text-ink)] disabled:opacity-50 whitespace-nowrap shrink-0"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${captchaLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                        <span>换一张</span>
+                      </button>
+                    </div>
+                    {captchaError && (
+                      <p className="text-[11px] text-red-600 dark:text-red-400">{captchaError}</p>
+                    )}
+                  </div>
+                )}
                 <button
                   type="submit"
-                  disabled={loggingIn || !username.trim() || !password}
+                  disabled={
+                    loggingIn ||
+                    !username.trim() ||
+                    !password ||
+                    (activeSite === 'alicesw' && (!captchaId || !captchaAnswer.trim()))
+                  }
                   className="cursor-pointer rounded-lg bg-[var(--accent-primary)] px-4 py-2 text-xs font-medium text-white disabled:opacity-50 whitespace-nowrap shrink-0 dark:text-slate-950"
                 >
                   {loggingIn ? '正在验证并登录...' : '登录并保存会话'}

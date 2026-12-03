@@ -30,12 +30,20 @@ export function WorkspaceToolbar({
     ? siteStatuses.find((s) => s.source === activeTab)
     : undefined;
 
+  const showBoardSwitcher =
+    isSiteTab &&
+    activeTab !== 'chromaso' &&
+    viewMode === 'native' &&
+    boards &&
+    boards.length > 0 &&
+    Boolean(onSelectBoard);
+
   return (
     <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
-        <div className="flex min-w-0 flex-1 items-center gap-3 overflow-x-auto">
-          {isSiteTab && viewMode === 'native' && boards && boards.length > 0 && onSelectBoard ? (
-            <div className="flex items-center gap-1 rounded-lg bg-[var(--bg-subtle)] p-1">
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 sm:px-6">
+        <div className="flex min-w-0 items-center gap-3">
+          {showBoardSwitcher && onSelectBoard && boards ? (
+            <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[var(--bg-subtle)] p-1">
               {boards.map((board) => {
                 const active = activeBoard === board.id;
                 return (
@@ -43,7 +51,7 @@ export function WorkspaceToolbar({
                     key={board.id}
                     type="button"
                     onClick={() => onSelectBoard(board.id)}
-                    className={`cursor-pointer rounded-md px-3 py-1 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 ${
+                    className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 ${
                       active
                         ? 'bg-[var(--bg-elevated)] text-[var(--text-ink)] shadow-xs'
                         : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
@@ -73,7 +81,7 @@ export function WorkspaceToolbar({
           )}
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="ml-auto flex items-center gap-2.5 shrink-0">
           {supportsOriginalMode && (
             <div
               role="group"

@@ -161,6 +161,9 @@ export interface SiteBrowseResponse {
   totalIsEstimate?: boolean;
   totalPages?: number;
   hasMore: boolean;
+  upstreamTotal?: number;
+  capLimit?: number;
+  capReason?: string;
   filteredOutCount?: number;
   appliedMinWords?: number;
   emptyHint?: string;
@@ -207,6 +210,8 @@ export interface RankingsResponse {
   appliedPeriod?: string;
   supportedPeriods?: Array<'day' | 'week' | 'month' | 'total'>;
   page?: number;
+  total?: number;
+  totalPages?: number;
   hasMore?: boolean;
   books: UnifiedBook[];
   authors: RankingAuthor[];
@@ -378,6 +383,7 @@ export interface SiteFilterState {
   page: number;
   // Pixiv discover & search specific filters (strictly isolated to discover)
   workType?: 'novel' | 'illust';
+  discoverFeed?: 'catalog' | 'new' | 'recommend' | 'featured';
   searchMode?: 'all' | 's_tag' | 's_tag_full' | 's_tc';
   lengthPreset?: 'all' | 'short' | 'medium' | 'long' | 'epic' | 'custom';
   tlt?: number;
@@ -450,8 +456,10 @@ export interface BookshelfEntry {
   scrollPercent?: number;
   addedAt: number;
   lastReadAt: number;
+  updatedAt?: number;
   inBookshelf: boolean;
   liked?: boolean;
+  deleted?: boolean;
 }
 
 export interface ReaderSettings {
@@ -461,4 +469,12 @@ export interface ReaderSettings {
   lineHeight: number;
   columnWidth: 'narrow' | 'medium' | 'wide';
   chromasoAuthorOnly: boolean;
+}
+
+export interface CloudSyncStatus {
+  configured: boolean;
+  connected: boolean;
+  tableReady: boolean;
+  lastSyncedAt: number | null;
+  error?: string;
 }

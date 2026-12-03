@@ -413,6 +413,7 @@ export async function browseAlicesw(
         if (filters.status === 'ongoing') labelParts.push('连载中');
         if (filters.originalOnly) labelParts.push('仅原创');
 
+        const isSampleCapped = upstreamTotalPages > maxPagesToFetch;
         return {
           source: 'alicesw',
           sourceName: '爱丽丝书屋',
@@ -420,8 +421,14 @@ export async function browseAlicesw(
           items: pagedItems,
           page,
           total,
+          totalIsEstimate: isSampleCapped,
           totalPages,
           hasMore: page < totalPages,
+          upstreamTotal: isSampleCapped ? upstreamTotal : undefined,
+          capLimit: isSampleCapped ? maxPagesToFetch * upstreamPageSize : undefined,
+          capReason: isSampleCapped
+            ? `受爱丽丝书屋原站标签交叉检索限制，已从该标签最新 ${maxPagesToFetch} 页（前 ${rawList.length} 部，原站标签共 ${upstreamTotal.toLocaleString()} 部）中筛选出 ${total} 部符合条件的作品。`
+            : undefined,
           boards: ALICESW_BOARDS,
         };
       }
@@ -747,12 +754,21 @@ export async function getAliceswRankings(
 
   let books: UnifiedBook[] = [];
   let hasMore = false;
+  let rankTotal: number | undefined;
+  let rankTotalPages: number | undefined;
   if (blockRes && blockRes.status === 200) {
     try {
       const json = JSON.parse(blockRes.text);
       const items: AliceBookPayload[] = json?.data?.books || json?.data?.items || [];
       books = items.map((item) => normalizeAliceBook(vault, item, categoryLookup));
       const total = typeof json?.data?.total === 'number' ? json.data.total : undefined;
+      rankTotal = total;
+      rankTotalPages =
+        typeof json?.data?.total_pages === 'number'
+          ? json.data.total_pages
+          : total !== undefined
+            ? Math.max(1, Math.ceil(total / 24))
+            : undefined;
       hasMore =
         typeof json?.data?.has_more === 'boolean'
           ? json.data.has_more
@@ -836,6 +852,8 @@ export async function getAliceswRankings(
     appliedPeriod: appliedPeriod || 'total',
     supportedPeriods,
     page,
+    total: rankTotal,
+    totalPages: rankTotalPages,
     hasMore,
     books,
     authors: authors.slice(0, 24),

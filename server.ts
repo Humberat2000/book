@@ -56,16 +56,24 @@ import {
   verifyPixivSession,
 } from './src/server/adapters/pixiv.ts';
 import { fetchFromSite } from './src/server/httpClient.ts';
-import { handleReverseProxy, loginToUpstreamSite } from './src/server/proxy.ts';
+import { fetchAliceswCaptcha, handleReverseProxy, loginToUpstreamSite } from './src/server/proxy.ts';
 import { isSameOriginRequest, validatePximgUrl } from './src/server/security.ts';
 import {
   createPairingCode,
+  ensureOwnerVaultHydrated,
   getOrCreateSession,
   getSiteOrigin,
   getSiteStatuses,
+  persistSiteSessionNow,
   redeemPairingCode,
   updateSiteConfig,
 } from './src/server/sessionStore.ts';
+import {
+  getCloudSyncStatus,
+  loadLibraryFromCloud,
+  mergeAndSaveBookshelfEntries,
+  saveSettingsToCloud,
+} from './src/server/supabase.ts';
 import type {
   AccountLikeItem,
   AccountSyncResponse,
@@ -86,6 +94,16 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(cookieParser());
+
+  // Ensure owner session vault is hydrated from Supabase before any /api route runs
+  app.use('/api', async (_req, _res, next) => {
+    try {
+      await ensureOwnerVaultHydrated();
+    } catch {
+      // non-fatal fallback to in-memory vault
+    }
+    next();
+  });
 
   // Full-fidelity reverse proxy (raw body passthrough)
   app.all(
@@ -153,9 +171,74 @@ async function startServer() {
     res.json({ ok: true, timestamp: Date.now() });
   });
 
-  app.get('/api/sites/status', (req, res) => {
+  app.get('/api/sites/status', async (req, res) => {
     const { vault } = getOrCreateSession(req, res);
-    res.json({ sites: getSiteStatuses(vault) });
+    const cloud = await getCloudSyncStatus();
+    res.json({ sites: getSiteStatuses(vault), cloud });
+  });
+
+  app.post('/api/cloud/restore', async (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ error: '跨域请求被拒绝' });
+      return;
+    }
+    await ensureOwnerVaultHydrated(true);
+    const { vault } = getOrCreateSession(req, res);
+    const cloud = await getCloudSyncStatus();
+    res.json({
+      ok: true,
+      sites: getSiteStatuses(vault),
+      cloud,
+    });
+  });
+
+  app.get('/api/library/sync', async (_req, res) => {
+    const result = await loadLibraryFromCloud();
+    res.json({ ok: true, ...result });
+  });
+
+  app.post('/api/library/merge', async (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ error: '跨域请求被拒绝' });
+      return;
+    }
+    const { entries, settings, settingsUpdatedAt } = req.body || {};
+    if (Array.isArray(entries) && entries.length > 0) {
+      await mergeAndSaveBookshelfEntries(entries);
+    }
+    if (settings && typeof settings === 'object') {
+      await saveSettingsToCloud(settings, settingsUpdatedAt);
+    }
+    const snapshot = await loadLibraryFromCloud();
+    res.json({ ok: true, ...snapshot });
+  });
+
+  app.post('/api/library/entry', async (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ error: '跨域请求被拒绝' });
+      return;
+    }
+    const { entry } = req.body || {};
+    if (!entry || typeof entry !== 'object') {
+      res.status(400).json({ ok: false, error: '无效的书架条目数据' });
+      return;
+    }
+    const outcome = await mergeAndSaveBookshelfEntries([entry]);
+    res.json(outcome);
+  });
+
+  app.put('/api/library/settings', async (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ error: '跨域请求被拒绝' });
+      return;
+    }
+    const { settings, updatedAt } = req.body || {};
+    if (!settings || typeof settings !== 'object') {
+      res.status(400).json({ ok: false, error: '无效的排版设置数据' });
+      return;
+    }
+    const outcome = await saveSettingsToCloud(settings, updatedAt);
+    res.json(outcome);
   });
 
   app.post('/api/sites/config', async (req, res) => {
@@ -188,11 +271,15 @@ async function startServer() {
       verification = { ok: check.ok, message: check.message };
     }
 
+    await persistSiteSessionNow(site);
+    const cloud = await getCloudSyncStatus();
+
     res.json({
       ok: true,
       extractedFromCurl: Boolean(result.extractedFromCurl),
       verification,
       sites: getSiteStatuses(vault),
+      cloud,
     });
   });
 
@@ -210,7 +297,7 @@ async function startServer() {
     res.json(created);
   });
 
-  app.post('/api/session/pairing/redeem', (req, res) => {
+  app.post('/api/session/pairing/redeem', async (req, res) => {
     if (!isSameOriginRequest(req)) {
       res.status(403).json({ error: '跨域请求被拒绝' });
       return;
@@ -222,6 +309,7 @@ async function startServer() {
       res.status(400).json({ ok: false, error: redeemed.error });
       return;
     }
+    await Promise.all(redeemed.sitesSynced.map((s) => persistSiteSessionNow(s)));
     res.json({
       ok: true,
       sitesSynced: redeemed.sitesSynced,
@@ -244,6 +332,7 @@ async function startServer() {
 
     if (site === 'pixiv') {
       const check = await verifyPixivSession(vault);
+      await persistSiteSessionNow('pixiv');
       res.json({
         ok: check.ok,
         status: check.ok ? 200 : 401,
@@ -294,6 +383,21 @@ async function startServer() {
     }
   });
 
+  app.post('/api/sites/captcha/:site', async (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ error: '跨域请求被拒绝' });
+      return;
+    }
+    const site = req.params.site;
+    if (site !== 'alicesw') {
+      res.status(400).json({ ok: false, error: '该书源无需图片验证码' });
+      return;
+    }
+    const { vault } = getOrCreateSession(req, res);
+    const result = await fetchAliceswCaptcha(vault);
+    res.json(result);
+  });
+
   app.post('/api/sites/login/:site', async (req, res) => {
     if (!isSameOriginRequest(req)) {
       res.status(403).json({ error: '跨域请求被拒绝' });
@@ -305,14 +409,18 @@ async function startServer() {
       return;
     }
     const { vault } = getOrCreateSession(req, res);
-    const { username, password } = req.body || {};
+    const { username, password, captchaId, captchaAnswer } = req.body || {};
     if (!username || !password) {
       res.status(400).json({ error: '请输入账号和密码' });
       return;
     }
     try {
-      const outcome = await loginToUpstreamSite(vault, site, String(username), String(password));
-      res.json({ ...outcome, sites: getSiteStatuses(vault) });
+      const outcome = await loginToUpstreamSite(vault, site, String(username), String(password), {
+        captchaId: typeof captchaId === 'string' ? captchaId : undefined,
+        captchaAnswer: typeof captchaAnswer === 'string' ? captchaAnswer : undefined,
+      });
+      const cloud = await getCloudSyncStatus();
+      res.json({ ...outcome, sites: getSiteStatuses(vault), cloud });
     } catch (err) {
       res.status(502).json({
         ok: false,
@@ -439,6 +547,8 @@ async function startServer() {
           page,
           tagId,
           tagName,
+          status,
+          originalOnly,
           sort,
           q,
           searchScope,
@@ -448,6 +558,12 @@ async function startServer() {
       return;
     }
     const workType = req.query.workType === 'illust' ? 'illust' : 'novel';
+    const discoverFeed =
+      req.query.discoverFeed === 'new' ||
+      req.query.discoverFeed === 'recommend' ||
+      req.query.discoverFeed === 'featured'
+        ? req.query.discoverFeed
+        : 'catalog';
     const searchMode =
       req.query.searchMode === 'all' ||
       req.query.searchMode === 's_tag_full' ||
@@ -474,6 +590,7 @@ async function startServer() {
       await browsePixiv(vault, {
         board: board || 'discover',
         workType,
+        discoverFeed,
         page,
         categoryId,
         tagId,
@@ -589,6 +706,12 @@ async function startServer() {
         },
       ],
     };
+
+    void Promise.all([
+      persistSiteSessionNow('alicesw'),
+      persistSiteSessionNow('chromaso'),
+      persistSiteSessionNow('pixiv'),
+    ]);
 
     res.json(response);
   });
@@ -1345,6 +1468,8 @@ async function startServer() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
+
+  await ensureOwnerVaultHydrated(true).catch(() => {});
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);

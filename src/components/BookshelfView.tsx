@@ -16,6 +16,7 @@ import type {
   AccountLikeItem,
   AccountSyncResponse,
   BookshelfEntry,
+  CloudSyncStatus,
   PixivBookmarkTagItem,
   SiteId,
   SiteSessionStatus,
@@ -28,6 +29,9 @@ import type { TagOrAuthorAction } from './TagActionPopover';
 interface BookshelfViewProps {
   entries: BookshelfEntry[];
   siteStatuses: SiteSessionStatus[];
+  cloudStatus?: CloudSyncStatus;
+  cloudSyncing?: boolean;
+  onSyncCloud?: () => Promise<void> | void;
   isInBookshelf: (source: SiteId, id: string) => boolean;
   onToggleBookshelf: (book: UnifiedBook) => void;
   onToggleLiked: (book: UnifiedBook) => void;
@@ -45,6 +49,9 @@ type ShelfTab = 'collections' | 'likes' | 'history';
 export function BookshelfView({
   entries,
   siteStatuses,
+  cloudStatus,
+  cloudSyncing,
+  onSyncCloud,
   isInBookshelf,
   onToggleBookshelf,
   onToggleLiked,
@@ -247,7 +254,9 @@ export function BookshelfView({
             统一书架 · 收藏与喜欢
           </h1>
           <p className="mt-1 text-xs text-[var(--text-muted)]">
-            自动汇总三个书源已登录账号的云端收藏（含 Pixiv 公开/私密与收藏标签）、喜欢记录与本地书架
+            {cloudStatus?.connected
+              ? '已启用跨设备云端统一书架，自动汇总三站收藏与喜欢，并实时同步阅读进度与排版设置'
+              : '自动汇总三个书源已登录账号的云端收藏（含 Pixiv 公开/私密与收藏标签）、喜欢记录与统一书架'}
           </p>
         </div>
 
@@ -256,13 +265,14 @@ export function BookshelfView({
             type="button"
             onClick={() => {
               void loadAccountSync();
+              void onSyncCloud?.();
               if (showPixivCloudSubBar) void loadPixivBookmarks(pixivBmPage);
             }}
-            disabled={syncing}
+            disabled={syncing || Boolean(cloudSyncing)}
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] hover:border-[var(--accent-primary)] whitespace-nowrap shrink-0"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>{syncing ? '同步账号中...' : '同步三站账号数据'}</span>
+            <RefreshCw className={`h-3.5 w-3.5 ${syncing || cloudSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>{syncing || cloudSyncing ? '同步数据中...' : '同步三站与统一书架'}</span>
           </button>
           <button
             type="button"
@@ -625,7 +635,7 @@ export function BookshelfView({
                       </span>
                     )}
                     {item.inCloud && item.inLocal && <span aria-hidden="true">·</span>}
-                    {item.inLocal && <span>已存本地书架</span>}
+                    {item.inLocal && <span>已存统一书架</span>}
                     {item.entry?.lastChapterTitle && (
                       <>
                         <span aria-hidden="true">·</span>

@@ -16,6 +16,7 @@ import { apiFetch } from './lib/apiFetch';
 import type {
   ActiveTab,
   BookshelfEntry,
+  CloudSyncStatus,
   PixivSeriesDetail,
   PixivWatchlistItem,
   SiteFilterState,
@@ -141,6 +142,9 @@ export default function App() {
     entries,
     historyItems,
     settings,
+    cloudStatus,
+    cloudSyncing,
+    syncNow,
     toggleBookshelf,
     toggleLiked,
     recordReadingProgress,
@@ -154,6 +158,8 @@ export default function App() {
     importLibraryJson,
     getImportedChapter,
   } = useLocalLibrary();
+  const [serverCloudStatus, setServerCloudStatus] = useState<CloudSyncStatus | null>(null);
+  const effectiveCloudStatus = serverCloudStatus || cloudStatus;
 
   const refreshSiteStatuses = useCallback(() => {
     apiFetch('/api/sites/status')
@@ -161,6 +167,9 @@ export default function App() {
       .then((data) => {
         if (Array.isArray(data?.sites)) {
           setSiteStatuses(data.sites);
+        }
+        if (data?.cloud) {
+          setServerCloudStatus(data.cloud);
         }
       })
       .catch(() => {
@@ -264,6 +273,7 @@ export default function App() {
                 : targetSite === 'pixiv'
                   ? 'discover'
                   : current.board,
+            discoverFeed: targetSite === 'pixiv' ? 'catalog' : current.discoverFeed,
             categoryId: undefined,
             categoryName: undefined,
             tagId: action.id,
@@ -288,6 +298,7 @@ export default function App() {
               : targetSite === 'pixiv'
                 ? 'discover'
                 : current.board,
+          discoverFeed: targetSite === 'pixiv' ? 'catalog' : current.discoverFeed,
           categoryId: undefined,
           categoryName: undefined,
           tagId: undefined,
@@ -661,7 +672,12 @@ export default function App() {
           if (isSiteTab) {
             setFiltersBySite((prev) => ({
               ...prev,
-              [activeTab]: { ...prev[activeTab], board: boardId, page: 1 },
+              [activeTab]: {
+                ...prev[activeTab],
+                board: boardId,
+                searchScope: activeTab === 'chromaso' ? undefined : prev[activeTab].searchScope,
+                page: 1,
+              },
             }));
           }
         }}
@@ -719,6 +735,9 @@ export default function App() {
           <BookshelfView
             entries={entries}
             siteStatuses={siteStatuses}
+            cloudStatus={effectiveCloudStatus}
+            cloudSyncing={cloudSyncing}
+            onSyncCloud={syncNow}
             isInBookshelf={isInBookshelf}
             onToggleBookshelf={toggleBookshelf}
             onToggleLiked={toggleLiked}
@@ -831,8 +850,12 @@ export default function App() {
         <SiteConfigModal
           initialSite={configModalSite || 'alicesw'}
           sites={siteStatuses}
+          cloudStatus={effectiveCloudStatus}
           onClose={() => setShowConfigModal(false)}
-          onStatusesUpdated={(updated) => setSiteStatuses(updated)}
+          onStatusesUpdated={(updated, cloud) => {
+            setSiteStatuses(updated);
+            if (cloud) setServerCloudStatus(cloud);
+          }}
           onOpenOriginalMode={(s) =>
             handleOpenOriginalMode(s, s === 'chromaso' ? '/forum/18' : '/')
           }

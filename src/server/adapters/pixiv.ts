@@ -1407,6 +1407,7 @@ function computeWordBounds(
 export interface PixivBrowseOptions {
   board?: string;
   workType?: 'novel' | 'illust';
+  discoverFeed?: 'catalog' | 'new' | 'recommend' | 'featured';
   categoryId?: string;
   tagId?: string;
   tagName?: string;
@@ -1696,21 +1697,21 @@ export async function browsePixiv(
         ? cleanTagId(opts.tagName)
         : '';
     const activeKeyword = opts.q?.trim() || cleanTag || opts.categoryId?.trim() || '';
-    const hasAdvancedFilter = Boolean(
-      activeKeyword ||
-        workLang === 'zh-cn' ||
-        page > 1 ||
-        (opts.sort && opts.sort !== 'latest') ||
-        (opts.bookmarkThreshold && opts.bookmarkThreshold.trim()) ||
-        (opts.originalFilter && opts.originalFilter !== 'all') ||
-        opts.aiFilter === 'hide_ai' ||
-        (opts.dateRange && opts.dateRange !== 'all') ||
-        (opts.lengthPreset && opts.lengthPreset !== 'all') ||
-        (typeof opts.tlt === 'number' && opts.tlt > 0) ||
-        (typeof opts.tgt === 'number' && opts.tgt > 0)
-    );
+    const discoverFeed = opts.discoverFeed || 'catalog';
+    const isCuratedFeed =
+      !activeKeyword &&
+      discoverFeed !== 'catalog' &&
+      workLang !== 'zh-cn' &&
+      !(opts.sort && opts.sort !== 'latest') &&
+      !(opts.bookmarkThreshold && opts.bookmarkThreshold.trim()) &&
+      !(opts.originalFilter && opts.originalFilter !== 'all') &&
+      opts.aiFilter !== 'hide_ai' &&
+      !(opts.dateRange && opts.dateRange !== 'all') &&
+      !(opts.lengthPreset && opts.lengthPreset !== 'all') &&
+      !(typeof opts.tlt === 'number' && opts.tlt > 0) &&
+      !(typeof opts.tgt === 'number' && opts.tgt > 0);
 
-    if (hasAdvancedFilter) {
+    if (!isCuratedFeed) {
       const baseTerm =
         activeKeyword ||
         (workType === 'illust'
@@ -1737,7 +1738,9 @@ export async function browsePixiv(
             ? 'all'
             : activeKeyword
               ? 's_tag'
-              : 's_tc';
+              : workType === 'illust' || workLang !== 'zh-cn'
+                ? 's_tag'
+                : 's_tc';
       const sMode = opts.searchMode || defaultSMode;
 
       const hasBooleanOps = /\b(?:OR|AND)\b|\s-\S/i.test(baseTerm);
@@ -1860,9 +1863,9 @@ export async function browsePixiv(
       const relatedTagMap = new Map<string, BookTag>();
       let filteredOut = 0;
       let nonEmptyBucketCount = 0;
-      let totalSum = 0;
+      let maxBucketTotal = 0;
       let anyBucketHasMore = false;
-      const pageSize = 24;
+      const pageSize = workType === 'illust' ? 60 : 30;
 
       for (const parsed of validBuckets) {
         const resultBucket = workType === 'illust' ? parsed.body?.illustManga : parsed.body?.novel;
@@ -1874,8 +1877,14 @@ export async function browsePixiv(
 
         if (bucketTotal > 0 || rawList.length > 0) {
           nonEmptyBucketCount += 1;
-          totalSum += bucketTotal;
-          if (typeof resultBucket.total === 'number' ? page * pageSize < resultBucket.total : rawList.length >= 20) {
+          if (bucketTotal > maxBucketTotal) {
+            maxBucketTotal = bucketTotal;
+          }
+          if (
+            typeof resultBucket.total === 'number'
+              ? page * pageSize < resultBucket.total
+              : rawList.length >= Math.floor(pageSize * 0.8)
+          ) {
             anyBucketHasMore = true;
           }
         }
@@ -1947,13 +1956,21 @@ export async function browsePixiv(
         filteredOut += before - items.length;
       }
 
-      const effectiveTotal = totalSum > 0 ? Math.max(items.length, totalSum) : items.length;
+      const effectiveTotal = maxBucketTotal > 0 ? Math.max(items.length, maxBucketTotal) : items.length;
       const totalPages = effectiveTotal ? Math.max(1, Math.ceil(effectiveTotal / pageSize)) : undefined;
+      const categoryLabel =
+        opts.categoryId && opts.categoryId !== 'all'
+          ? `题材 · ${PIXIV_CATEGORIES.find((c) => c.id === opts.categoryId)?.name || opts.categoryId}`
+          : undefined;
 
       return {
         source: 'pixiv',
         sourceName: workType === 'illust' ? PIXIV_ILLUST_SOURCE_NAME : PIXIV_SOURCE_NAME,
-        boardLabel: cleanTag ? `标签 · ${opts.tagName || cleanTag}` : opts.q ? `检索 · ${opts.q}` : boardLabel,
+        boardLabel: cleanTag
+          ? `标签 · ${opts.tagName || cleanTag}`
+          : opts.q
+            ? `检索 · ${opts.q}`
+            : categoryLabel || `${boardLabel}（全站书库）`,
         items,
         relatedTags: Array.from(relatedTagMap.values()).slice(0, 24),
         page,
@@ -1967,7 +1984,7 @@ export async function browsePixiv(
       };
     }
 
-    // ==================== MODE 3: CLEAN STRUCTURED DISCOVER SECTIONS ====================
+    // ==================== MODE 3: CURATED DISCOVER FEEDS (大家的新作 / 今日推荐 / 编辑精选) ====================
     const topMode = ageMode === 'r18' ? 'r18' : 'all';
     const topEndpoint =
       workType === 'illust'
@@ -2034,9 +2051,9 @@ export async function browsePixiv(
     const pixivisionRaw = Array.isArray(pageObj.pixivision) ? pageObj.pixivision : [];
     const pixivisionIds = pixivisionRaw.flatMap((p) => extractIdArray(p));
 
-    const newSectionItems = buildList(newIds, 12);
-    const recommendSectionItems = buildList([...recommendIds, ...tagRecIds], 12);
-    const curatedSectionItems = buildList([...editorIds, ...rankingIds, ...pixivisionIds], 12);
+    const newSectionItems = buildList(newIds, 30);
+    const recommendSectionItems = buildList([...recommendIds, ...tagRecIds], 30);
+    const curatedSectionItems = buildList([...editorIds, ...rankingIds, ...pixivisionIds], 30);
 
     const sections: BrowseSection[] = [];
     if (newSectionItems.length > 0) {
@@ -2050,7 +2067,7 @@ export async function browsePixiv(
     if (recommendSectionItems.length > 0) {
       sections.push({
         id: 'recommend',
-        title: '今日推荐与热门标签精选',
+        title: '今日推荐',
         subtitle: '依据原站近期热度与标签匹配生成的精选推荐',
         items: recommendSectionItems,
       });
@@ -2058,45 +2075,26 @@ export async function browsePixiv(
     if (curatedSectionItems.length > 0) {
       sections.push({
         id: 'featured',
-        title: '编辑精选与风云人气',
+        title: '编辑精选',
         subtitle: '编辑推荐佳作及今日热门上榜作品速览',
         items: curatedSectionItems,
       });
     }
 
-    // Fallback if upstream returned thumbnails without expected section buckets
-    if (sections.length === 0 && Object.keys(thumbMap).length > 0) {
-      const fallbackItems = buildList(Object.keys(thumbMap), 24);
-      if (fallbackItems.length > 0) {
-        sections.push({
-          id: 'discover',
-          title: workType === 'illust' ? '发现插画与漫画' : '发现热门小说',
-          subtitle: '来自 Pixiv 发现页的精选推荐内容',
-          items: fallbackItems,
-        });
-      }
-    }
-
-    // Flat deduplicated fallback items for AggregatedHome
-    const flatSeen = new Set<string>();
-    const items: UnifiedBook[] = [];
-    for (const sec of sections) {
-      for (const b of sec.items) {
-        if (!flatSeen.has(b.id)) {
-          flatSeen.add(b.id);
-          items.push(b);
-        }
-      }
-    }
+    const selectedFeedSection = sections.find((s) => s.id === discoverFeed) || sections[0];
+    const items = selectedFeedSection ? selectedFeedSection.items : buildList(Object.keys(thumbMap), 30);
+    const feedLabel = selectedFeedSection ? `${boardLabel} · ${selectedFeedSection.title}` : boardLabel;
 
     return {
       source: 'pixiv',
       sourceName: workType === 'illust' ? PIXIV_ILLUST_SOURCE_NAME : PIXIV_SOURCE_NAME,
-      boardLabel,
+      boardLabel: feedLabel,
       items,
       sections,
       page: 1,
-      hasMore: true,
+      total: items.length,
+      totalPages: 1,
+      hasMore: false,
       boards: PIXIV_BOARDS,
     };
   } catch (err) {
@@ -2121,6 +2119,7 @@ export async function getPixivWatchlist(
   requiresLogin?: boolean;
   items: PixivWatchlistItem[];
   page: number;
+  totalPages?: number;
   hasMore: boolean;
   message?: string;
 }> {
@@ -2309,6 +2308,7 @@ export async function getPixivWatchlist(
       ok: true,
       items: bestItems,
       page,
+      totalPages: typeof bestMaxPage === 'number' && bestMaxPage >= 1 ? bestMaxPage : undefined,
       hasMore: typeof bestMaxPage === 'number' ? page < bestMaxPage : bestItems.length >= 20,
     };
   } catch (err) {
@@ -2596,8 +2596,9 @@ export async function searchPixiv(
 
     const merged = new Map<string, UnifiedBook>();
     let nonEmptyBuckets = 0;
-    let totalSum = 0;
+    let maxBucketTotal = 0;
     let anyHasMore = false;
+    const novelPageSize = 30;
 
     for (const parsed of valid) {
       const bucket = parsed.body!.novel!;
@@ -2607,8 +2608,10 @@ export async function searchPixiv(
 
       if (bucketTotal > 0 || list.length > 0) {
         nonEmptyBuckets += 1;
-        totalSum += bucketTotal;
-        if (typeof bucket.total === 'number' ? page * 24 < bucket.total : list.length >= 20) {
+        if (bucketTotal > maxBucketTotal) {
+          maxBucketTotal = bucketTotal;
+        }
+        if (typeof bucket.total === 'number' ? page * novelPageSize < bucket.total : list.length >= 24) {
           anyHasMore = true;
         }
       }
@@ -2622,7 +2625,7 @@ export async function searchPixiv(
     }
 
     const items = Array.from(merged.values());
-    const total = totalSum > 0 ? Math.max(items.length, totalSum) : items.length;
+    const total = maxBucketTotal > 0 ? Math.max(items.length, maxBucketTotal) : items.length;
 
     return {
       source: 'pixiv',
@@ -2692,7 +2695,7 @@ export async function getPixivRankings(
         `${origin}/ranking.php?mode=${encodeURIComponent(mode)}&content=illust&p=${page}&format=json&lang=zh`,
         { headers: { Accept: 'application/json' } }
       );
-      let json: { contents?: Array<Record<string, unknown>>; next?: number | false; error?: string } = {};
+      let json: { contents?: Array<Record<string, unknown>>; next?: number | false; rank_total?: number; error?: string } = {};
       try {
         json = JSON.parse(res.text || '{}');
       } catch {
@@ -2745,6 +2748,12 @@ export async function getPixivRankings(
       if (opts?.ageMode === 'safe') {
         books = books.filter((b) => Number(b.extraMeta?.xRestrict ?? 0) === 0);
       }
+      const illustRankTotal = typeof json.rank_total === 'number' ? json.rank_total : undefined;
+      const illustTotalPages = illustRankTotal
+        ? Math.max(1, Math.ceil(illustRankTotal / 50))
+        : !json.next
+          ? page
+          : undefined;
       return {
         source: 'pixiv',
         tab,
@@ -2753,6 +2762,8 @@ export async function getPixivRankings(
         appliedPeriod: mode,
         supportedPeriods: ['day', 'week', 'month'],
         page,
+        total: illustRankTotal,
+        totalPages: illustTotalPages,
         hasMore: Boolean(json.next),
         books,
         authors: [],
@@ -2868,6 +2879,7 @@ export async function getPixivRankings(
       appliedPeriod: mode,
       supportedPeriods: ['day', 'week', 'month'],
       page,
+      totalPages: !hasNext ? page : undefined,
       hasMore: hasNext,
       books,
       authors: [],

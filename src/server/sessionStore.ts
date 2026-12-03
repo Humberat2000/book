@@ -2,6 +2,11 @@ import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 import { extractFromCurlCommand } from '../shared/curlParser.ts';
 import { DEFAULT_SITE_URLS, isPublicHttpBaseUrl } from './security.ts';
+import {
+  isSupabaseConfigured,
+  loadSiteSessionsFromSupabase,
+  saveSiteSessionToSupabase,
+} from './supabase.ts';
 import type { SiteId, SiteSessionStatus } from './types.ts';
 
 export interface SiteSessionState {
@@ -18,10 +23,9 @@ export type UserSessionVault = Record<SiteId, SiteSessionState>;
 
 const SESSION_COOKIE_NAME = 'moyun_sid';
 const SIGNING_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const OWNER_SESSION_ID = 'owner';
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-
-const sessionStore = new Map<string, { vault: UserSessionVault; updatedAt: number }>();
 
 function createEmptyVault(): UserSessionVault {
   return {
@@ -46,6 +50,89 @@ function createEmptyVault(): UserSessionVault {
   };
 }
 
+// Built-in single-owner shared vault across all devices of the owner
+const ownerVault: UserSessionVault = createEmptyVault();
+let ownerVaultHydratedFromCloud = false;
+let lastHydrateAttemptAt = 0;
+let hydrateInFlight: Promise<void> | null = null;
+const persistTimers = new Map<SiteId, ReturnType<typeof setTimeout>>();
+
+export async function ensureOwnerVaultHydrated(force = false): Promise<void> {
+  if (!isSupabaseConfigured()) return;
+  if (!force && ownerVaultHydratedFromCloud) return;
+  const now = Date.now();
+  if (!force && now - lastHydrateAttemptAt < 15000) return;
+
+  if (hydrateInFlight) {
+    return hydrateInFlight;
+  }
+
+  lastHydrateAttemptAt = now;
+  hydrateInFlight = (async () => {
+    try {
+      const { tableReady, sessions } = await loadSiteSessionsFromSupabase();
+      if (!tableReady) return;
+      for (const site of ['alicesw', 'chromaso', 'pixiv'] as SiteId[]) {
+        const stored = sessions[site];
+        if (!stored) continue;
+        const target = ownerVault[site];
+        const hasLocal =
+          Object.keys(target.cookies).length > 0 ||
+          Boolean(target.bearerToken) ||
+          Boolean(target.loggedInUser);
+        if (force || !hasLocal) {
+          target.baseUrl =
+            stored.baseUrl && isPublicHttpBaseUrl(stored.baseUrl).ok
+              ? stored.baseUrl
+              : DEFAULT_SITE_URLS[site];
+          target.cookies = { ...stored.cookies };
+          target.bearerToken = stored.bearerToken;
+          target.userAgent = stored.userAgent || DEFAULT_UA;
+          target.loggedInUser = stored.loggedInUser;
+          target.pixivUserId = stored.pixivUserId;
+          target.pixivCsrfToken = stored.pixivCsrfToken;
+        }
+      }
+      ownerVaultHydratedFromCloud = true;
+    } finally {
+      hydrateInFlight = null;
+    }
+  })();
+
+  return hydrateInFlight;
+}
+
+export async function persistSiteSessionNow(site: SiteId): Promise<boolean> {
+  const pending = persistTimers.get(site);
+  if (pending) {
+    clearTimeout(pending);
+    persistTimers.delete(site);
+  }
+  const s = ownerVault[site];
+  return saveSiteSessionToSupabase({
+    site,
+    baseUrl: s.baseUrl,
+    cookies: { ...s.cookies },
+    bearerToken: s.bearerToken,
+    userAgent: s.userAgent,
+    loggedInUser: s.loggedInUser,
+    pixivUserId: s.pixivUserId,
+    pixivCsrfToken: s.pixivCsrfToken,
+    updatedAt: Date.now(),
+  });
+}
+
+export function schedulePersistSiteSession(site: SiteId): void {
+  if (!isSupabaseConfigured()) return;
+  const existing = persistTimers.get(site);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    persistTimers.delete(site);
+    void persistSiteSessionNow(site);
+  }, 450);
+  persistTimers.set(site, timer);
+}
+
 function signSessionId(id: string): string {
   const sig = crypto.createHmac('sha256', SIGNING_SECRET).update(id).digest('hex');
   return `${id}.${sig}`;
@@ -67,10 +154,7 @@ function verifySessionId(token: string | undefined): string | null {
 
 export function getOrCreateSession(req: Request, res: Response): { sessionId: string; vault: UserSessionVault } {
   const cookieToken = req.cookies?.[SESSION_COOKIE_NAME];
-  const headerToken = req.get('x-moyun-session');
   const verifiedFromCookie = verifySessionId(cookieToken);
-  const verifiedFromHeader = verifySessionId(headerToken);
-  const verifiedId = verifiedFromCookie || verifiedFromHeader;
 
   const proto = String(req.get('x-forwarded-proto') || '').toLowerCase();
   const origin = String(req.get('origin') || '').toLowerCase();
@@ -81,7 +165,9 @@ export function getOrCreateSession(req: Request, res: Response): { sessionId: st
     origin.startsWith('https://') ||
     referer.startsWith('https://');
 
-  const emitCookie = (signed: string) => {
+  const signed = signSessionId(OWNER_SESSION_ID);
+  res.setHeader('X-Moyun-Session', signed);
+  if (verifiedFromCookie !== OWNER_SESSION_ID) {
     const cookieParts = [
       `${SESSION_COOKIE_NAME}=${encodeURIComponent(signed)}`,
       'Path=/',
@@ -94,28 +180,9 @@ export function getOrCreateSession(req: Request, res: Response): { sessionId: st
       cookieParts.push('SameSite=Lax');
     }
     res.append('Set-Cookie', cookieParts.join('; '));
-  };
-
-  if (verifiedId && sessionStore.has(verifiedId)) {
-    const entry = sessionStore.get(verifiedId)!;
-    entry.updatedAt = Date.now();
-    const signed = signSessionId(verifiedId);
-    res.setHeader('X-Moyun-Session', signed);
-    if (!verifiedFromCookie) {
-      emitCookie(signed);
-    }
-    return { sessionId: verifiedId, vault: entry.vault };
   }
 
-  const newId = verifiedId || crypto.randomUUID();
-  const vault = createEmptyVault();
-  sessionStore.set(newId, { vault, updatedAt: Date.now() });
-
-  const signed = signSessionId(newId);
-  res.setHeader('X-Moyun-Session', signed);
-  emitCookie(signed);
-
-  return { sessionId: newId, vault };
+  return { sessionId: OWNER_SESSION_ID, vault: ownerVault };
 }
 
 export function parseCookieString(raw: string): Record<string, string> {
@@ -142,6 +209,7 @@ export function buildCookieHeader(vault: UserSessionVault, site: SiteId): string
 
 export function ingestSetCookies(vault: UserSessionVault, site: SiteId, setCookies: string[]): void {
   const jar = vault[site].cookies;
+  let changed = false;
   for (const line of setCookies) {
     const firstSemi = line.indexOf(';');
     const pair = (firstSemi >= 0 ? line.slice(0, firstSemi) : line).trim();
@@ -151,10 +219,17 @@ export function ingestSetCookies(vault: UserSessionVault, site: SiteId, setCooki
     const value = pair.slice(eq + 1).trim();
     if (!name) continue;
     if (value === '' || /max-age=0/i.test(line)) {
-      delete jar[name];
-    } else {
+      if (name in jar) {
+        delete jar[name];
+        changed = true;
+      }
+    } else if (jar[name] !== value) {
       jar[name] = value;
+      changed = true;
     }
+  }
+  if (changed) {
+    schedulePersistSiteSession(site);
   }
 }
 

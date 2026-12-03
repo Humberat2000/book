@@ -158,6 +158,9 @@ export interface SiteBrowseResponse {
   totalIsEstimate?: boolean;
   totalPages?: number;
   hasMore: boolean;
+  upstreamTotal?: number;
+  capLimit?: number;
+  capReason?: string;
   filteredOutCount?: number;
   appliedMinWords?: number;
   emptyHint?: string;
@@ -204,6 +207,8 @@ export interface RankingsResponse {
   appliedPeriod?: string;
   supportedPeriods?: Array<'day' | 'week' | 'month' | 'total'>;
   page?: number;
+  total?: number;
+  totalPages?: number;
   hasMore?: boolean;
   books: UnifiedBook[];
   authors: RankingAuthor[];
