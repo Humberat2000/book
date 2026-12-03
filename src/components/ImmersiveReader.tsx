@@ -517,7 +517,7 @@ export function ImmersiveReader({
                 onClick={() =>
                   onUpdateSettings({ chromasoAuthorOnly: !settings.chromasoAuthorOnly })
                 }
-                title={settings.chromasoAuthorOnly ? '当前仅看作者楼层，点击查看全部楼层' : '点击切换为仅看作者'}
+                title={settings.chromasoAuthorOnly ? '当前仅看作者正文，点击可展开原帖评论' : '点击隐藏评论、仅看作者'}
                 className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
                   settings.chromasoAuthorOnly
                     ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
@@ -530,7 +530,7 @@ export function ImmersiveReader({
                   <Users className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
                 <span className="hidden sm:inline">
-                  {settings.chromasoAuthorOnly ? '只看作者' : '全部楼层'}
+                  {settings.chromasoAuthorOnly ? '只看作者' : '作者+评论'}
                 </span>
               </button>
             )}
@@ -817,8 +817,10 @@ export function ImmersiveReader({
                     className="cursor-pointer text-[var(--accent-primary)] hover:underline"
                   >
                     {settings.chromasoAuthorOnly
-                      ? `只看作者模式（已剔除 ${content.filteredReplyCount || 0} 条评论）`
-                      : '当前显示全部楼层 · 切换仅看作者'}
+                      ? content.filteredReplyCount
+                        ? `只看作者正文（已智能分章 · 过滤 ${content.filteredReplyCount} 条回复）`
+                        : '只看作者正文（已智能分章）'
+                      : '只看作者正文 · 已展开原帖评论'}
                   </button>
                 )}
               </div>
@@ -1073,7 +1075,9 @@ export function ImmersiveReader({
                       <span className="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
                         <MessageSquare className="h-4 w-4" aria-hidden="true" />
                         <span>
-                          已开启「只看作者」纯净阅读，共为您滤除本段 {content.filteredReplyCount || 0} 条楼层评论
+                          {content.filteredReplyCount
+                            ? `已开启「只看作者」纯净阅读，已过滤水楼与 ${content.filteredReplyCount} 条回复短评`
+                            : '已开启「只看作者」纯净阅读，已按正文章节切分并隐藏非作者回复'}
                         </span>
                       </span>
                       <button
@@ -1081,7 +1085,7 @@ export function ImmersiveReader({
                         onClick={() => onUpdateSettings({ chromasoAuthorOnly: false })}
                         className="cursor-pointer font-medium text-[var(--accent-primary)] hover:underline"
                       >
-                        切换为全部楼层查看评论
+                        查看原帖评论
                       </button>
                     </div>
                   ) : (
@@ -1218,7 +1222,9 @@ export function ImmersiveReader({
                 <h2 className="font-serif-reading text-base font-semibold text-[var(--text-ink)]">
                   章节目录
                 </h2>
-                <p className="text-xs text-[var(--text-muted)]">共 {chapters.length} 节</p>
+                <p className="text-xs text-[var(--text-muted)]">
+                  共 {chapters.length} 章{book.source === 'chromaso' ? '（已过滤纯评论楼层）' : ''}
+                </p>
               </div>
               <div className="flex items-center gap-1.5">
                 {chapters.length > 1 && (

@@ -94,14 +94,19 @@ async function getAllTagsList(vault: UserSessionVault): Promise<CachedAliceTag[]
   try {
     const res = await fetchFromSite(vault, 'alicesw', '/api/v1/tags');
     const json = JSON.parse(res.text);
-    const list: CachedAliceTag[] = Array.isArray(json?.data)
-      ? json.data.map((t: { id: number; name: string; usage_count?: number; created_at?: string }) => ({
-          id: String(t.id),
-          name: String(t.name),
-          usageCount: t.usage_count || 0,
-          createdAt: t.created_at || '',
-        }))
-      : [];
+    const rawArr = Array.isArray(json?.data)
+      ? json.data
+      : Array.isArray(json?.data?.tags)
+        ? json.data.tags
+        : [];
+    const list: CachedAliceTag[] = rawArr.map(
+      (t: { id: number; name: string; usage_count?: number; created_at?: string }) => ({
+        id: String(t.id),
+        name: String(t.name),
+        usageCount: t.usage_count || 0,
+        createdAt: t.created_at || '',
+      })
+    );
     if (list.length > 0) {
       cachedAllTags = { data: list, fetchedAt: Date.now() };
     }
@@ -192,6 +197,7 @@ interface AliceBookPayload {
   favorite_count?: number;
   view_count?: number;
   is_finished?: boolean;
+  is_original?: boolean;
   status?: string;
   book_status?: string;
   last_chapter_at?: string;
@@ -242,6 +248,7 @@ function normalizeAliceBook(
         : item.status === 'ongoing' || item.book_status === 'ongoing'
           ? false
           : undefined;
+  const isOriginal = item.is_original !== undefined ? Boolean(item.is_original) : undefined;
 
   return {
     id: `${internalId}:${bookNo}`,
@@ -260,6 +267,7 @@ function normalizeAliceBook(
     favoriteCount: item.favorite_count,
     viewCount: item.view_count,
     isFinished,
+    isOriginal,
     updatedAt: item.last_chapter_at || item.last_read_at || item.updated_at || item.added_at,
     sourcePath: `/books/${bookNo}`,
     externalUrl: `${origin}/books/${bookNo}`,
@@ -276,6 +284,7 @@ export interface AliceBrowseFilters {
   categoryId?: string;
   tagId?: string;
   tagName?: string;
+  tagMatchMode?: 'broad' | 'exact';
   status?: string;
   originalOnly?: boolean;
   sort?: string;
@@ -289,13 +298,14 @@ export async function browseAlicesw(
   const page = filters.page || 1;
   const pageSize = 24;
   const sort = filters.sort || 'latest';
+  const tagMatchMode = filters.tagMatchMode === 'exact' ? 'exact' : 'broad';
   const [categories, allTags] = await Promise.all([
     getCategoriesMap(vault),
     getAllTagsList(vault),
   ]);
   const categoryLookup = new Map(categories.map((c) => [c.id, c.name]));
 
-  // Resolve both tagId and tagName so upstream /api/v1/search receives `tag=<name>` (which stacks with category_id)
+  // Resolve both tagId and tagName cleanly
   let resolvedTagId = filters.tagId;
   let resolvedTagName = filters.tagName?.trim() || undefined;
   if (resolvedTagName && !resolvedTagId) {
@@ -308,22 +318,173 @@ export async function browseAlicesw(
   }
 
   try {
-    const useSearchApi = Boolean(
+    const hasTag = Boolean(resolvedTagId || resolvedTagName);
+    const hasQuery = Boolean(filters.q && filters.q.trim());
+    const hasStackedConstraints = Boolean(
       filters.categoryId ||
-        resolvedTagId ||
-        resolvedTagName ||
+        (filters.status && filters.status !== 'all') ||
+        filters.originalOnly
+    );
+
+    // Case A: Tag filtering without keyword q -> match upstream website's scope=tag behavior (exact + compound tags)
+    if (hasTag && !hasQuery && resolvedTagName) {
+      const fetchTagPage = async (targetPage: number, mode: 'broad' | 'exact') => {
+        const params = new URLSearchParams();
+        if (mode === 'broad') {
+          params.set('q', resolvedTagName!);
+          params.set('scope', 'tag');
+        } else {
+          params.set('tag', resolvedTagName!);
+        }
+        params.set('page', String(targetPage));
+        params.set('page_size', String(pageSize));
+        if (['latest', 'favorites', 'words', 'newest'].includes(sort)) {
+          params.set('sort', sort);
+        }
+        return fetchFromSite(vault, 'alicesw', `/api/v1/search/books?${params.toString()}`);
+      };
+
+      // Note: upstream /api/v1/search/books?scope=tag breaks when stacked with original=1 / is_finished=false / category_id,
+      // and ?tag=X&is_finished=0 silently falls back to keyword match!
+      // When stacked filters are active on a tag, fetch up to 5 pages of tag results and filter accurately in-memory.
+      if (hasStackedConstraints) {
+        const firstRes = await fetchTagPage(1, tagMatchMode);
+        if (firstRes.isChallenge) {
+          return {
+            source: 'alicesw',
+            sourceName: '爱丽丝书屋',
+            boardLabel: '全站书库',
+            items: [],
+            page,
+            hasMore: false,
+            boards: ALICESW_BOARDS,
+            challengeRequired: true,
+            challengeMessage: '爱丽丝书屋当前触发了人机校验，请在「书源与账号」中配置 Cookie 或切换镜像线路。',
+          };
+        }
+        const firstJson = JSON.parse(firstRes.text);
+        let rawList: AliceBookPayload[] = firstJson?.data?.items || firstJson?.data?.books || [];
+        const upstreamTotal = Number(firstJson?.data?.total || rawList.length);
+        const upstreamPageSize = Number(firstJson?.data?.page_size || rawList.length || pageSize);
+        const upstreamTotalPages = Number(
+          firstJson?.data?.total_pages || Math.ceil(upstreamTotal / Math.max(1, upstreamPageSize)) || 1
+        );
+
+        const maxPagesToFetch = Math.min(5, upstreamTotalPages);
+        if (maxPagesToFetch > 1) {
+          const rest = await Promise.all(
+            Array.from({ length: maxPagesToFetch - 1 }, (_, idx) => fetchTagPage(idx + 2, tagMatchMode))
+          );
+          for (const r of rest) {
+            if (!r.isChallenge && r.status === 200) {
+              try {
+                const j = JSON.parse(r.text);
+                const more: AliceBookPayload[] = j?.data?.items || j?.data?.books || [];
+                rawList = rawList.concat(more);
+              } catch {
+                // ignore malformed page
+              }
+            }
+          }
+        }
+
+        const deduped = new Map<string, UnifiedBook>();
+        for (const raw of rawList) {
+          const book = normalizeAliceBook(vault, raw, categoryLookup);
+          if (filters.categoryId && book.categoryId !== filters.categoryId) continue;
+          if (filters.status === 'finished' && book.isFinished !== true) continue;
+          if (filters.status === 'ongoing' && book.isFinished !== false) continue;
+          if (filters.originalOnly && book.isOriginal !== true) continue;
+          if (!deduped.has(book.id)) deduped.set(book.id, book);
+        }
+
+        const filteredAll = Array.from(deduped.values());
+        const start = (page - 1) * pageSize;
+        const pagedItems = filteredAll.slice(start, start + pageSize);
+        const total = filteredAll.length;
+        const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
+        const labelParts = ['全站书库', `#${resolvedTagName}`];
+        if (tagMatchMode === 'exact') labelParts.push('精确标签');
+        if (filters.categoryId && categoryLookup.has(filters.categoryId)) {
+          labelParts.push(categoryLookup.get(filters.categoryId)!);
+        }
+        if (filters.status === 'finished') labelParts.push('已完结');
+        if (filters.status === 'ongoing') labelParts.push('连载中');
+        if (filters.originalOnly) labelParts.push('仅原创');
+
+        return {
+          source: 'alicesw',
+          sourceName: '爱丽丝书屋',
+          boardLabel: labelParts.join(' · '),
+          items: pagedItems,
+          page,
+          total,
+          totalPages,
+          hasMore: page < totalPages,
+          boards: ALICESW_BOARDS,
+        };
+      }
+
+      const res = await fetchTagPage(page, tagMatchMode);
+      if (res.isChallenge) {
+        return {
+          source: 'alicesw',
+          sourceName: '爱丽丝书屋',
+          boardLabel: '全站书库',
+          items: [],
+          page,
+          hasMore: false,
+          boards: ALICESW_BOARDS,
+          challengeRequired: true,
+          challengeMessage: '爱丽丝书屋当前触发了人机校验，请在「书源与账号」中配置 Cookie 或切换镜像线路。',
+        };
+      }
+
+      const json = JSON.parse(res.text);
+      const books: AliceBookPayload[] = json?.data?.items || json?.data?.books || [];
+      const total: number = json?.data?.total ?? books.length;
+      const tagExactTotal: number | undefined =
+        typeof json?.data?.tag_exact_total === 'number' ? json.data.tag_exact_total : undefined;
+      const effectivePageSize = Number(json?.data?.page_size || pageSize);
+      const totalPages: number = json?.data?.total_pages || Math.max(1, Math.ceil(total / effectivePageSize));
+      const items = books.map((b) => normalizeAliceBook(vault, b, categoryLookup));
+
+      const labelParts = ['全站书库', `#${resolvedTagName}`];
+      if (tagMatchMode === 'exact') labelParts.push('精确标签');
+      else if (typeof tagExactTotal === 'number' && total > tagExactTotal) {
+        labelParts.push(`含衍生标签共 ${total} 部 / 精确 ${tagExactTotal} 部`);
+      }
+
+      return {
+        source: 'alicesw',
+        sourceName: '爱丽丝书屋',
+        boardLabel: labelParts.join(' · '),
+        items,
+        page,
+        total,
+        tagExactTotal,
+        totalPages,
+        hasMore: page < totalPages || (books.length >= effectivePageSize && page * effectivePageSize < total),
+        boards: ALICESW_BOARDS,
+      };
+    }
+
+    const useSearchBooksApi = Boolean(
+      hasQuery ||
+        filters.categoryId ||
+        hasTag ||
         (filters.status && filters.status !== 'all') ||
         filters.originalOnly ||
-        filters.q ||
         sort === 'favorites' ||
         sort === 'words' ||
         sort === 'newest'
     );
 
     let endpoint = `/api/v1/books?page=${page}&page_size=${pageSize}&sort=latest`;
-    if (useSearchApi) {
+    if (useSearchBooksApi) {
       const params = new URLSearchParams();
-      params.set('q', filters.q || '');
+      params.set('q', filters.q?.trim() || '');
       params.set('page', String(page));
       params.set('page_size', String(pageSize));
       if (filters.categoryId) params.set('category_id', filters.categoryId);
@@ -334,11 +495,11 @@ export async function browseAlicesw(
       }
       if (filters.status === 'finished') params.set('is_finished', 'true');
       else if (filters.status === 'ongoing') params.set('is_finished', 'false');
-      if (filters.originalOnly) params.set('is_original', 'true');
+      if (filters.originalOnly) params.set('original', '1');
       if (['latest', 'favorites', 'words', 'newest'].includes(sort)) {
         params.set('sort', sort);
       }
-      endpoint = `/api/v1/search?${params.toString()}`;
+      endpoint = `/api/v1/search/books?${params.toString()}`;
     }
 
     const res = await fetchFromSite(vault, 'alicesw', endpoint);
@@ -357,18 +518,21 @@ export async function browseAlicesw(
     }
 
     const json = JSON.parse(res.text);
-    const books: AliceBookPayload[] = json?.data?.books || json?.data?.items || [];
-    const total: number = json?.data?.total || books.length;
-    const totalPages: number = json?.data?.total_pages || Math.ceil(total / pageSize) || 1;
+    const books: AliceBookPayload[] = json?.data?.items || json?.data?.books || [];
+    const total: number = json?.data?.total ?? books.length;
+    const effectivePageSize = Number(json?.data?.page_size || pageSize);
+    const totalPages: number = json?.data?.total_pages || Math.max(1, Math.ceil(total / effectivePageSize));
     const items = books.map((b) => normalizeAliceBook(vault, b, categoryLookup));
 
     const labelParts = ['全站书库'];
+    if (hasQuery) labelParts.push(`搜索：${filters.q!.trim()}`);
     if (filters.categoryId && categoryLookup.has(filters.categoryId)) {
       labelParts.push(categoryLookup.get(filters.categoryId)!);
     }
     if (resolvedTagName) labelParts.push(`#${resolvedTagName}`);
     if (filters.status === 'finished') labelParts.push('已完结');
     if (filters.status === 'ongoing') labelParts.push('连载中');
+    if (filters.originalOnly) labelParts.push('仅原创');
 
     return {
       source: 'alicesw',
@@ -378,7 +542,7 @@ export async function browseAlicesw(
       page,
       total,
       totalPages,
-      hasMore: page < totalPages || (books.length >= pageSize && page * pageSize < total),
+      hasMore: page < totalPages || (books.length >= effectivePageSize && page * effectivePageSize < total),
       boards: ALICESW_BOARDS,
     };
   } catch (err) {
@@ -401,81 +565,57 @@ export async function searchAlicesw(
   page = 1
 ): Promise<SiteSearchResult> {
   try {
+    const cleanQ = query.trim();
     const [categories, allTags] = await Promise.all([
       getCategoriesMap(vault),
       getAllTagsList(vault),
     ]);
     const categoryLookup = new Map(categories.map((c) => [c.id, c.name]));
-    const normQuery = normalizeForTagMatch(query);
-
-    // Match exact or closest tag IDs & category ID so tag searches don't miss works whose title lacks the tag word
-    const matchedTags = allTags
-      .filter((t) => normalizeForTagMatch(t.name) === normQuery)
-      .sort((a, b) => (b.usageCount || 0) - (a.usageCount || 0));
-
-    const partialTags =
-      matchedTags.length === 0
-        ? allTags
-            .filter((t) => normalizeForTagMatch(t.name).includes(normQuery))
-            .sort((a, b) => (b.usageCount || 0) - (a.usageCount || 0))
-            .slice(0, 3)
-        : matchedTags.slice(0, 3);
+    const normQuery = normalizeForTagMatch(cleanQ);
 
     const matchedCategory = categories.find(
       (c) => normalizeForTagMatch(c.name) === normQuery
     );
+    const hasTagMatch = allTags.some((t) => normalizeForTagMatch(t.name).includes(normQuery));
 
-    const requests: Array<Promise<{ items: AliceBookPayload[]; total: number; challenge: boolean }>> = [];
+    const requests: Array<Promise<{ items: AliceBookPayload[]; total: number; totalPages: number; challenge: boolean }>> = [];
 
-    // 1. Standard keyword query
+    // 1. Primary unified site search via /api/v1/search/books (returns full 91+ paginated matches)
     requests.push(
       fetchFromSite(
         vault,
         'alicesw',
-        `/api/v1/search?q=${encodeURIComponent(query)}&page=${page}&page_size=24`
+        `/api/v1/search/books?q=${encodeURIComponent(cleanQ)}&page=${page}&page_size=24`
       ).then((res) => {
-        if (res.isChallenge) return { items: [], total: 0, challenge: true };
+        if (res.isChallenge) return { items: [], total: 0, totalPages: 0, challenge: true };
         const json = JSON.parse(res.text);
         return {
           items: json?.data?.items || json?.data?.books || [],
           total: json?.data?.total || 0,
+          totalPages: json?.data?.total_pages || 1,
           challenge: false,
         };
       })
     );
 
-    // 2. Tag name search if tag matches (`tag=<name>` returns complete accurate count vs broken `tag_ids`)
-    if (partialTags.length > 0) {
-      const topTags = partialTags.filter((t) => Boolean(t.name)).slice(0, 2);
-      for (const matchedTagObj of topTags) {
-        requests.push(
-          fetchFromSite(
-            vault,
-            'alicesw',
-            `/api/v1/search?q=&tag=${encodeURIComponent(matchedTagObj.name)}&sort=favorites&page=${page}&page_size=24`
-          ).then((res) => {
-            if (res.isChallenge) return { items: [], total: 0, challenge: true };
-            const json = JSON.parse(res.text);
-            const rawList: AliceBookPayload[] = json?.data?.items || json?.data?.books || [];
-            const enriched = rawList.map((item) => ({
-              ...item,
-              tags: item.tags?.length
-                ? item.tags
-                : [
-                    {
-                      id: matchedTagObj.id ? Number(matchedTagObj.id) : undefined,
-                      name: matchedTagObj.name,
-                    },
-                  ],
-            }));
-            return {
-              items: enriched,
-              total: json?.data?.total || 0,
-              challenge: false,
-            };
-          })
-        );
-      }
+    // 2. On page 1 (or when tag matches exist), also pull scope=tag so exact + compound tag works surface upfront
+    if (hasTagMatch || page === 1) {
+      requests.push(
+        fetchFromSite(
+          vault,
+          'alicesw',
+          `/api/v1/search/books?q=${encodeURIComponent(cleanQ)}&scope=tag&page=${page}&page_size=24`
+        ).then((res) => {
+          if (res.isChallenge) return { items: [], total: 0, totalPages: 0, challenge: true };
+          const json = JSON.parse(res.text);
+          return {
+            items: json?.data?.items || json?.data?.books || [],
+            total: json?.data?.total || 0,
+            totalPages: json?.data?.total_pages || 1,
+            challenge: false,
+          };
+        })
+      );
     }
 
     // 3. Category match if exact category name
@@ -484,13 +624,14 @@ export async function searchAlicesw(
         fetchFromSite(
           vault,
           'alicesw',
-          `/api/v1/search?q=&category_id=${encodeURIComponent(matchedCategory.id)}&sort=favorites&page=${page}&page_size=24`
+          `/api/v1/search/books?q=&category_id=${encodeURIComponent(matchedCategory.id)}&sort=favorites&page=${page}&page_size=24`
         ).then((res) => {
-          if (res.isChallenge) return { items: [], total: 0, challenge: true };
+          if (res.isChallenge) return { items: [], total: 0, totalPages: 0, challenge: true };
           const json = JSON.parse(res.text);
           return {
             items: json?.data?.items || json?.data?.books || [],
             total: json?.data?.total || 0,
+            totalPages: json?.data?.total_pages || 1,
             challenge: false,
           };
         })
@@ -502,20 +643,30 @@ export async function searchAlicesw(
       return { source: 'alicesw', sourceName: '爱丽丝书屋', items: [], challengeRequired: true };
     }
 
+    // Prioritize scope=tag items on page 1 alongside main search so relevant tagged books never hide on later pages
     const mergedMap = new Map<string, UnifiedBook>();
-    let maxTotal = 0;
-    for (const batch of settled) {
-      maxTotal = Math.max(maxTotal, batch.total);
+    const mainBatch = settled[0];
+    const tagBatch = hasTagMatch || page === 1 ? settled[1] : undefined;
+    const catBatch = matchedCategory ? settled[settled.length - 1] : undefined;
+
+    const pushBatch = (batch?: { items: AliceBookPayload[] }) => {
+      if (!batch) return;
       for (const raw of batch.items) {
         const normalized = normalizeAliceBook(vault, raw, categoryLookup);
         if (!mergedMap.has(normalized.id)) {
           mergedMap.set(normalized.id, normalized);
         }
       }
-    }
+    };
 
+    pushBatch(tagBatch);
+    pushBatch(mainBatch);
+    pushBatch(catBatch);
+
+    const maxTotal = Math.max(...settled.map((s) => s.total));
+    const maxPages = Math.max(...settled.map((s) => s.totalPages));
     const items = Array.from(mergedMap.values());
-    const batchHasMore = settled.some((s) => s.items.length > 0) && page * 24 < maxTotal;
+    const batchHasMore = settled.some((s) => s.items.length > 0) && (page < maxPages || page * 24 < maxTotal);
     return {
       source: 'alicesw',
       sourceName: '爱丽丝书屋',

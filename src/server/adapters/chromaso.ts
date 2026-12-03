@@ -17,7 +17,7 @@ import type {
   UnifiedComment,
 } from '../types.ts';
 import { extractCleanParagraphs, stripHtmlToText } from '../textClean.ts';
-import { normalizeForTagMatch } from '../zhNormalize.ts';
+import { expandZhVariants, normalizeForTagMatch } from '../zhNormalize.ts';
 
 export const CHROMASO_BOARDS = [
   { id: '18', label: '小说文字区' },
@@ -64,6 +64,58 @@ function setBoundedWordCountCache(key: string, val: ThreadWordCountEntry): void 
     if (oldestKey) threadWordCountCache.delete(oldestKey);
   }
   threadWordCountCache.set(key, val);
+}
+
+interface ParsedThreadPost {
+  id: string;
+  numId: number;
+  author: string;
+  authorId?: string;
+  avatarUrl?: string;
+  createdAt: string;
+  bodyHtml: string;
+  paragraphs: string[];
+  ownParagraphs: string[];
+  hasQuoteCite: boolean;
+  ownWordCount: number;
+  votes: number;
+}
+
+interface ChromasoChapterEntry {
+  index: number;
+  chapterId: string;
+  title: string;
+  wordCount: number;
+  publishedAt?: string;
+  firstPostId: string;
+  paragraphs: string[];
+}
+
+interface ThreadResolvedIndex {
+  title: string;
+  tags: BookTag[];
+  opAuthor: string;
+  opAuthorId?: string;
+  unfilteredTotalPages: number;
+  page1Comments: UnifiedComment[];
+  summaryText: string;
+  updatedAt?: string;
+  chapters: ChromasoChapterEntry[];
+  chapterSourceMode: 'headings' | 'floors';
+  filteredQuoteReplyCount: number;
+  expiresAt: number;
+}
+
+const MAX_THREAD_INDEX_CACHE = 500;
+const threadResolvedIndexCache = new Map<string, ThreadResolvedIndex>();
+const inFlightThreadIndex = new Map<string, Promise<ThreadResolvedIndex>>();
+
+function setBoundedThreadIndexCache(key: string, val: ThreadResolvedIndex): void {
+  if (threadResolvedIndexCache.size >= MAX_THREAD_INDEX_CACHE) {
+    const oldestKey = threadResolvedIndexCache.keys().next().value;
+    if (oldestKey) threadResolvedIndexCache.delete(oldestKey);
+  }
+  threadResolvedIndexCache.set(key, val);
 }
 
 function setBoundedSessionCache(
@@ -142,6 +194,31 @@ function isChromasoSearchPageValid(status: number, text: string): boolean {
   );
 }
 
+function buildChromasoSearchQuery(rawQuery: string, boardLabel?: string): string {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) return boardLabel ? `#${boardLabel}` : '';
+
+  const hasOperators = /\b(?:OR|AND|NOT)\b|&&|\|\||["“”@#-]/i.test(trimmed);
+  let expr: string;
+  if (hasOperators) {
+    expr = trimmed;
+  } else {
+    const tokens = trimmed.split(/\s+/).filter(Boolean);
+    const expandedTokens = tokens.map((tok) => {
+      const variants = expandZhVariants(tok);
+      if (variants.length <= 1) return tok;
+      return tokens.length > 1 ? `(${variants.join(' OR ')})` : variants.join(' OR ');
+    });
+    expr = expandedTokens.join(' ');
+  }
+
+  if (boardLabel) {
+    const wrappedExpr = /\bOR\b|\|\|/i.test(expr) && !expr.startsWith('(') ? `(${expr})` : expr;
+    return `#${boardLabel} ${wrappedExpr}`;
+  }
+  return expr;
+}
+
 async function fetchChromasoTagPage(
   vault: UserSessionVault,
   opts: {
@@ -159,9 +236,15 @@ async function fetchChromasoTagPage(
 }> {
   const { tagId, tagName, page, sortQuery } = opts;
   const origin = getSiteOrigin(vault.chromaso.baseUrl);
-  const cacheKey = `${origin}:${tagId || tagName || ''}`;
+  const cacheKey = `${origin}:${tagId || `kw:${tagName || ''}`}`;
   const offset = (page - 1) * 30;
-  const fallbackLabel = tagName ? `#${tagName}` : `标签 #${tagId}`;
+  const fallbackLabel = tagId
+    ? tagName
+      ? `#${tagName}`
+      : `标签 #${tagId}`
+    : tagName
+      ? `关键词 · ${tagName}（全站检索）`
+      : '标签检索';
 
   const cached = tagSearchSessionCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
@@ -292,9 +375,11 @@ async function fetchChromasoTagPage(
     };
   }
 
-  // Fallback when only tagName is provided and wasn't found in tag catalog
+  // Fallback when tagName is NOT an official curated tag in /tags:
+  // Chromaso `/query?query=#词` returns HTTP 400 for non-official tags, so execute full-text Simp/Trad OR search instead.
   if (tagName) {
-    const queryPath = `/query?type=thread&query=${encodeURIComponent(`#${tagName}`)}`;
+    const effectiveQuery = buildChromasoSearchQuery(tagName);
+    const queryPath = `/query?type=thread&query=${encodeURIComponent(effectiveQuery)}`;
     const qOutcome = await followChromasoQuery(vault, queryPath);
     if (qOutcome.challenge) {
       return { text: '', isChallenge: true, labelFromPage: fallbackLabel };
@@ -540,6 +625,7 @@ export interface ChromasoBrowseFilters {
   sort?: string;
   q?: string;
   minWords?: number;
+  searchScope?: 'all' | 'board';
 }
 
 async function measureThreadOpWordCount(
@@ -680,16 +766,33 @@ export async function browseChromaso(
   const board = filters.board || '18';
   const page = Math.max(1, filters.page || 1);
   const boardObj = CHROMASO_BOARDS.find((b) => b.id === board) || CHROMASO_BOARDS[0];
-  const effectiveMinWords =
-    typeof filters.minWords === 'number'
-      ? Math.max(0, filters.minWords)
-      : board === '18' || Boolean(filters.tagId || filters.tagName)
-        ? 1000
-        : 0;
+  const sortQuery = filters.sort ? `?sort=${encodeURIComponent(filters.sort)}` : '';
 
   try {
-    if (filters.q) {
-      const searchRes = await searchChromaso(vault, filters.q, page);
+    let resolvedTagId = filters.tagId;
+    const resolvedTagName = filters.tagName?.trim() || undefined;
+    if (!filters.q && !resolvedTagId && resolvedTagName) {
+      const allTags = await getAllChromasoTags(vault);
+      const norm = normalizeForTagMatch(resolvedTagName);
+      const found = allTags.find((t) => normalizeForTagMatch(t.name) === norm);
+      if (found?.id) resolvedTagId = found.id;
+    }
+
+    const isKeywordSearchOrFallback = Boolean(filters.q?.trim()) || (!resolvedTagId && Boolean(resolvedTagName));
+    const effectiveMinWords =
+      typeof filters.minWords === 'number'
+        ? Math.max(0, filters.minWords)
+        : !isKeywordSearchOrFallback && (board === '18' || Boolean(resolvedTagId))
+          ? 1000
+          : 0;
+
+    if (filters.q?.trim()) {
+      const scopedBoardLabel =
+        filters.searchScope === 'board' && board !== 'home' ? boardObj.label : undefined;
+      const searchRes = await searchChromaso(vault, filters.q.trim(), page, {
+        boardLabel: scopedBoardLabel,
+        sort: filters.sort,
+      });
       const filtered = await enrichAndFilterChromasoWordCounts(
         vault,
         searchRes.items,
@@ -698,9 +801,13 @@ export async function browseChromaso(
       return {
         source: 'chromaso',
         sourceName: 'M系镜像',
-        boardLabel: `搜索：${filters.q}`,
+        boardLabel: scopedBoardLabel
+          ? `搜索：${filters.q.trim()}（${scopedBoardLabel}）`
+          : `搜索：${filters.q.trim()}`,
         items: filtered.items,
         page,
+        total: searchRes.total,
+        totalIsEstimate: searchRes.totalIsEstimate,
         hasMore: Boolean(searchRes.hasMore),
         filteredOutCount: filtered.filteredOutCount,
         appliedMinWords: effectiveMinWords,
@@ -710,17 +817,7 @@ export async function browseChromaso(
       };
     }
 
-    let resolvedTagId = filters.tagId;
-    const resolvedTagName = filters.tagName?.trim() || undefined;
-    if (!resolvedTagId && resolvedTagName) {
-      const allTags = await getAllChromasoTags(vault);
-      const norm = normalizeForTagMatch(resolvedTagName);
-      const found = allTags.find((t) => normalizeForTagMatch(t.name) === norm);
-      if (found?.id) resolvedTagId = found.id;
-    }
-
     const offset = (page - 1) * 30;
-    const sortQuery = filters.sort ? `?sort=${encodeURIComponent(filters.sort)}` : '';
 
     if (resolvedTagId || resolvedTagName) {
       const tagOutcome = await fetchChromasoTagPage(vault, {
@@ -861,21 +958,31 @@ export async function browseChromaso(
 export async function searchChromaso(
   vault: UserSessionVault,
   query: string,
-  page = 1
+  page = 1,
+  opts?: { boardLabel?: string; sort?: string }
 ): Promise<SiteSearchResult> {
   try {
     const allTags = await getAllChromasoTags(vault);
     const normQuery = normalizeForTagMatch(query);
     const origin = getSiteOrigin(vault.chromaso.baseUrl);
     const offset = (page - 1) * 30;
-    const matchedTags = allTags
-      .filter((t) => normalizeForTagMatch(t.name) === normQuery)
-      .concat(
-        allTags
-          .filter((t) => normalizeForTagMatch(t.name) !== normQuery && normalizeForTagMatch(t.name).includes(normQuery))
-          .sort((a, b) => (b.usageCount || 0) - (a.usageCount || 0))
-      )
-      .slice(0, 2);
+    const sortQuery = opts?.sort ? `?sort=${encodeURIComponent(opts.sort)}` : '';
+    const effectiveQuery = buildChromasoSearchQuery(query, opts?.boardLabel);
+
+    const matchedTags = opts?.boardLabel
+      ? []
+      : allTags
+          .filter((t) => normalizeForTagMatch(t.name) === normQuery)
+          .concat(
+            allTags
+              .filter(
+                (t) =>
+                  normalizeForTagMatch(t.name) !== normQuery &&
+                  normalizeForTagMatch(t.name).includes(normQuery)
+              )
+              .sort((a, b) => (b.usageCount || 0) - (a.usageCount || 0))
+          )
+          .slice(0, 2);
 
     const textSearchTask = (async (): Promise<{
       items: UnifiedBook[];
@@ -884,13 +991,13 @@ export async function searchChromaso(
       totalCount: number;
       totalIsEstimate: boolean;
     }> => {
-      const cacheKey = `${origin}:q:${normQuery}`;
+      const cacheKey = `${origin}:q:${effectiveQuery}`;
       const cached = textSearchSessionCache.get(cacheKey);
       if (cached && cached.expiresAt > Date.now() && cached.searchPath) {
         const res = await fetchFromSite(
           vault,
           'chromaso',
-          `${cached.searchPath}${offset > 0 ? `/+${offset}` : ''}`
+          `${cached.searchPath}${offset > 0 ? `/+${offset}` : ''}${sortQuery}`
         );
         if (res.isChallenge) {
           return { items: [], challenge: true, hasMore: false, totalCount: 0, totalIsEstimate: false };
@@ -913,7 +1020,7 @@ export async function searchChromaso(
 
       const qOutcome = await followChromasoQuery(
         vault,
-        `/query?query=${encodeURIComponent(query)}&type=thread`
+        `/query?query=${encodeURIComponent(effectiveQuery)}&type=thread`
       );
       if (qOutcome.challenge) {
         return { items: [], challenge: true, hasMore: false, totalCount: 0, totalIsEstimate: false };
@@ -925,11 +1032,11 @@ export async function searchChromaso(
           searchPath: qOutcome.searchPath,
           expiresAt: Date.now() + SEARCH_SESSION_TTL_MS,
         });
-        if (page > 1) {
+        if (page > 1 || sortQuery) {
           const pagedRes = await fetchFromSite(
             vault,
             'chromaso',
-            `${qOutcome.searchPath}/+${offset}`
+            `${qOutcome.searchPath}${offset > 0 ? `/+${offset}` : ''}${sortQuery}`
           );
           if (pagedRes.isChallenge) {
             return { items: [], challenge: true, hasMore: false, totalCount: 0, totalIsEstimate: false };
@@ -967,7 +1074,7 @@ export async function searchChromaso(
         tagId: tag.id,
         tagName: tag.name,
         page,
-        sortQuery: '',
+        sortQuery,
       }).catch(() => null);
       if (!outcome || outcome.isChallenge || outcome.emptyOverflowPage || !outcome.text) {
         return {
@@ -1404,20 +1511,17 @@ export async function getChromasoAccountData(vault: UserSessionVault): Promise<{
   };
 }
 
+function parsePostNumericId(id: string): number {
+  const m = id.match(/(\d+)/);
+  return m ? parseInt(m[1], 10) : 0;
+}
+
 function parsePostsFromThreadHtml(html: string): {
   title: string;
   tags: BookTag[];
-  posts: Array<{
-    id: string;
-    author: string;
-    authorId?: string;
-    avatarUrl?: string;
-    createdAt: string;
-    bodyHtml: string;
-    paragraphs: string[];
-    votes: number;
-  }>;
+  posts: ParsedThreadPost[];
   totalPages: number;
+  showAuthorId?: string;
 } {
   const $ = cheerio.load(html);
   const title = $('#thread-title').text().trim() || $('h1').first().text().trim() || 'M系镜像主题帖';
@@ -1429,21 +1533,25 @@ function parsePostsFromThreadHtml(html: string): {
     if (name) tags.push({ id, name });
   });
 
-  const posts: Array<{
-    id: string;
-    author: string;
-    authorId?: string;
-    avatarUrl?: string;
-    createdAt: string;
-    bodyHtml: string;
-    paragraphs: string[];
-    votes: number;
-  }> = [];
+  const showHref = $('a[href*="?show="]').first().attr('href') || '';
+  const showAuthorId = showHref.match(/[?&]show=(\d+)/)?.[1];
+
+  const posts: ParsedThreadPost[] = [];
 
   $('.mm-post').each((_idx, el) => {
     const postEl = $(el);
     const id = postEl.attr('id') || String(_idx + 1);
-    const authorAnchor = postEl.find('.card-header a[href^="/author/"], .card-header a[href^="/user/"]').first();
+    const numId = parsePostNumericId(id);
+    const primaryAuthorAnchor = postEl
+      .find(
+        '.card-header a[href^="/author/"]:not(.mm-post-ava), .card-header a[href^="/user/"]:not(.mm-post-ava)'
+      )
+      .first();
+    const fallbackAuthorAnchor = postEl
+      .find('.card-header a[href^="/author/"], .card-header a[href^="/user/"]')
+      .first();
+    const authorAnchor =
+      primaryAuthorAnchor.length > 0 ? primaryAuthorAnchor : fallbackAuthorAnchor;
     const author = authorAnchor.text().trim() || '匿名书友';
     const authorId = (authorAnchor.attr('href') || '').match(/\/(?:author|user)\/(\d+)/)?.[1];
     const rawAvatar = postEl.find('img.mm-img-ava').attr('src');
@@ -1463,18 +1571,28 @@ function parsePostsFromThreadHtml(html: string): {
     const rawBodyHtml = bodyEl.html() || '';
     const paragraphs = extractCleanParagraphs(rawBodyHtml);
 
+    const ownBodyEl = bodyEl.clone();
+    const hasQuoteCite = ownBodyEl.find('blockquote:has(cite)').length > 0;
+    ownBodyEl.find('blockquote:has(cite)').remove();
+    const ownParagraphs = extractCleanParagraphs(ownBodyEl.html() || '');
+    const ownWordCount = ownParagraphs.join('').replace(/\s+/g, '').length;
+
     const safeHtml = sanitizeHtmlContent(rewriteChromasoProxyAssets(rawBodyHtml));
     const voteText = postEl.find('.mm-vote-bar').text().match(/\d+/);
     const votes = voteText ? parseInt(voteText[0], 10) : 0;
 
     posts.push({
       id,
+      numId,
       author,
       authorId,
       avatarUrl,
       createdAt,
       bodyHtml: safeHtml,
       paragraphs,
+      ownParagraphs,
+      hasQuoteCite,
+      ownWordCount,
       votes,
     });
   });
@@ -1487,7 +1605,834 @@ function parsePostsFromThreadHtml(html: string): {
     }
   });
 
-  return { title, tags, posts, totalPages };
+  return { title, tags, posts, totalPages, showAuthorId };
+}
+
+function isSameChromasoAuthor(
+  post: ParsedThreadPost,
+  opAuthor: string,
+  opAuthorId?: string
+): boolean {
+  if (opAuthorId && post.authorId) {
+    return post.authorId === opAuthorId;
+  }
+  return post.author === opAuthor;
+}
+
+const PLACEHOLDER_POST_RE =
+  /^(?:占楼|占个楼|先占楼|占位|沙发|板凳|前排|顶+|dd+|留爪|先留个爪|占楼待更|待更|占楼编辑)\s*[0-9一二三四五六七八九十]*[。.!！~～]*$/i;
+
+function isPlaceholderOpPost(post: ParsedThreadPost): boolean {
+  if (post.ownWordCount >= 40) return false;
+  const compact = post.ownParagraphs.join('').replace(/\s+/g, '');
+  if (!compact) return true;
+  return PLACEHOLDER_POST_RE.test(compact);
+}
+
+const CN_DIGITS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+
+function toChineseNumeral(num: number): string {
+  if (!Number.isFinite(num) || num <= 0) return String(num);
+  const n = Math.floor(num);
+  if (n < 10) return CN_DIGITS[n];
+  if (n < 20) return n === 10 ? '十' : `十${CN_DIGITS[n % 10]}`;
+  if (n < 100) {
+    const tens = Math.floor(n / 10);
+    const ones = n % 10;
+    return `${CN_DIGITS[tens]}十${ones > 0 ? CN_DIGITS[ones] : ''}`;
+  }
+  if (n < 1000) {
+    const hundreds = Math.floor(n / 100);
+    const rem = n % 100;
+    if (rem === 0) return `${CN_DIGITS[hundreds]}百`;
+    if (rem < 10) return `${CN_DIGITS[hundreds]}百零${CN_DIGITS[rem]}`;
+    if (rem < 20) return `${CN_DIGITS[hundreds]}百一${rem === 10 ? '十' : `十${CN_DIGITS[rem % 10]}`}`;
+    return `${CN_DIGITS[hundreds]}百${toChineseNumeral(rem)}`;
+  }
+  return String(n);
+}
+
+function formatChineseChapterTitle(index: number): string {
+  return index < 1000 ? `第${toChineseNumeral(index)}章` : `第 ${index} 章`;
+}
+
+function parseChineseNumeral(raw: string): number | null {
+  const s = raw.trim();
+  if (!s) return null;
+  if (/^\d+$/.test(s)) {
+    const n = parseInt(s, 10);
+    return n > 0 && n <= 9999 ? n : null;
+  }
+  const map: Record<string, number> = {
+    零: 0,
+    〇: 0,
+    一: 1,
+    二: 2,
+    两: 2,
+    三: 3,
+    四: 4,
+    五: 5,
+    六: 6,
+    七: 7,
+    八: 8,
+    九: 9,
+  };
+  if (s === '十') return 10;
+  let total = 0;
+  let current = 0;
+  let seen = false;
+  for (const ch of s) {
+    if (ch in map) {
+      current = map[ch];
+      seen = true;
+    } else if (ch === '十') {
+      total += (current === 0 && !seen ? 1 : current) * 10;
+      current = 0;
+      seen = true;
+    } else if (ch === '百') {
+      if (current === 0) return null;
+      total += current * 100;
+      current = 0;
+      seen = true;
+    } else {
+      return null;
+    }
+  }
+  total += current;
+  return seen && total > 0 ? total : null;
+}
+
+function normalizeHeadingCandidate(raw: string): string {
+  let s = raw.replace(/\u3000/g, ' ').replace(/\s+/g, ' ').trim();
+  s = s.replace(/^#{1,6}\s+/, '').trim();
+  if (s.startsWith('**') && s.endsWith('**') && s.length > 4) {
+    s = s.slice(2, -2).trim();
+  }
+  return s;
+}
+
+function isPlausibleHeadingLine(line: string): boolean {
+  if (!line || line.length > 44) return false;
+  if (/^https?:\/\//i.test(line)) return false;
+  if (/^[—\-=_*~·.。…\s]{2,}$/.test(line)) return false;
+  // Reject dialogue / prose sentences ending with periods, semicolons, or closing quotes
+  if (/[。；”’」』]$/.test(line)) return false;
+  // Reject lines starting with dialogue quotes
+  if (/^[“‘「『]/.test(line)) return false;
+  return true;
+}
+
+// Tier A: High-confidence explicit chapter & section markers
+const TIER_A_DI_RE =
+  /^第([零一二三四五六七八九十百千万两〇\d]{1,7})([章节回篇幕卷部张])((?:[上中下前后]|（[上中下前后\d一二三]）|\([上中下前后\d一二三]\))?(?:$|[\s:：·—\-._、].*))$/;
+const TIER_A_SHORT_RE =
+  /^([零一二三四五六七八九十百千万两〇\d]{1,5}[章节回])((?:[上中下前后]|（[上中下前后]）|\([上中下前后]\))?(?:$|[\s:：·—\-._、].*))$/;
+const TIER_A_SPECIAL_RE =
+  /^(?:序章|序言|序幕|引子|楔子|前[传傳]|后[记記]|尾声|终章|间章|幕间|插曲|番外(?:[零一二三四五六七八九十\d上中下]*)|外[传傳](?:[零一二三四五六七八九十\d上中下]*)|(?:if|IF)线)(?:$|[\s:：·—\-._、].*)$/i;
+const TIER_A_BARE_XU_RE = /^序(?:$|[:：·—\-]\s*.*)$/;
+const TIER_A_EN_RE =
+  /^(?:Chapter|Ch\.?|Part|Episode|Ep\.?|Act)\s*(?:\d+|[IVXLC]+)(?:$|[\s:：·—\-._].*)$/i;
+const TIER_A_BRACKET_RE =
+  /^[（(【\[]\s*(?:[零一二三四五六七八九十百\d]{1,4}|[上中下]|番外[^\])】）]{0,12}|序[章言]?|间章|尾声)\s*[）)】\]](?:\s*\S.*)?$/;
+
+const TIER_A_ARC_RE =
+  /^(?!(?:这|那|本|每)[篇卷部传])[\u4e00-\u9fa5A-Za-z0-9]{1,10}(?:篇|卷|部|[传傳]|外[传傳])(?:\s+|[·:：\-]\s*)(?:第[零一二三四五六七八九十百千万两〇\d]{1,7}[章节回篇幕卷部张]|序章?|引子|楔子|尾声|终章|间章|番外|上|中|下)(?:$|[\s:：·—\-._、].*)$/;
+
+function matchTierAHeading(raw: string): { title: string; isPrefaceOrChapter1: boolean } | null {
+  const line = normalizeHeadingCandidate(raw);
+  if (!isPlausibleHeadingLine(line)) return null;
+
+  const diMatch = line.match(TIER_A_DI_RE);
+  if (diMatch) {
+    const unit = diMatch[2] === '张' ? '章' : diMatch[2];
+    const normalized = `第${diMatch[1]}${unit}${diMatch[3]}`.replace(/\s+/g, ' ').trim();
+    const numVal = parseChineseNumeral(diMatch[1]);
+    return {
+      title: normalized,
+      isPrefaceOrChapter1: numVal === 1,
+    };
+  }
+
+  const shortMatch = line.match(TIER_A_SHORT_RE);
+  if (shortMatch) {
+    const normalized = `${shortMatch[1]}${shortMatch[2]}`.replace(/\s+/g, ' ').trim();
+    const firstNum = parseChineseNumeral(shortMatch[1].slice(0, -1));
+    return {
+      title: normalized,
+      isPrefaceOrChapter1: firstNum === 1,
+    };
+  }
+
+  if (TIER_A_SPECIAL_RE.test(line) || TIER_A_BARE_XU_RE.test(line)) {
+    const isPref = /^(?:序|引子|楔子)/.test(line);
+    return { title: line, isPrefaceOrChapter1: isPref };
+  }
+
+  if (TIER_A_ARC_RE.test(line)) {
+    const isPref = /(?:^|[\s·:：\-])(?:第[一1][章节回篇]|序|引子|楔子)/.test(line);
+    return { title: line, isPrefaceOrChapter1: isPref };
+  }
+
+  if (TIER_A_EN_RE.test(line) || TIER_A_BRACKET_RE.test(line)) {
+    return {
+      title: line,
+      isPrefaceOrChapter1: /\b(?:1|I)\b|[（(【\[]\s*(?:1|一|序)/.test(line),
+    };
+  }
+
+  return null;
+}
+
+type TierBKind = 'digit' | 'cn' | 'digit-sep' | 'cn-sep';
+
+interface TierBMatch {
+  kind: TierBKind;
+  numValue: number;
+  title: string;
+}
+
+function matchTierBHeading(raw: string): TierBMatch | null {
+  const line = normalizeHeadingCandidate(raw);
+  if (!isPlausibleHeadingLine(line)) return null;
+
+  // Bare digit: "1", "02", "15"
+  const digitOnly = line.match(/^(\d{1,3})$/);
+  if (digitOnly) {
+    const n = parseInt(digitOnly[1], 10);
+    if (n >= 1 && n <= 300) {
+      return {
+        kind: 'digit',
+        numValue: n,
+        title: formatChineseChapterTitle(n),
+      };
+    }
+    return null;
+  }
+
+  // Bare Chinese numeral: "一", "二", "十二"
+  const cnOnly = line.match(/^([一二三四五六七八九十百]{1,4})$/);
+  if (cnOnly) {
+    const n = parseChineseNumeral(cnOnly[1]);
+    if (n !== null && n >= 1 && n <= 300) {
+      return {
+        kind: 'cn',
+        numValue: n,
+        title: formatChineseChapterTitle(n),
+      };
+    }
+    return null;
+  }
+
+  // Digit + separator + short title: "1、初遇", "02. 暗夜" (require space after . / : and disallow decimal/time/percent lookalikes)
+  const digitSep = line.match(/^(\d{1,3})(?:、\s*([^\d\s%％].{0,26})|[.．:：]\s+([^\d\s%％].{0,26}))$/);
+  if (digitSep && !/[：:]$/.test(line)) {
+    const n = parseInt(digitSep[1], 10);
+    if (n >= 1 && n <= 300) {
+      return {
+        kind: 'digit-sep',
+        numValue: n,
+        title: line,
+      };
+    }
+    return null;
+  }
+
+  // Chinese numeral + separator + short title: "一、初遇", "二. 暗夜" (ignore colon-ended list headers)
+  const cnSep = line.match(/^([一二三四五六七八九十]{1,3})[、.．:：]\s*(\S.{0,28})$/);
+  if (cnSep && !/[：:]$/.test(line)) {
+    const n = parseChineseNumeral(cnSep[1]);
+    if (n !== null && n >= 1 && n <= 99) {
+      return {
+        kind: 'cn-sep',
+        numValue: n,
+        title: line,
+      };
+    }
+    return null;
+  }
+
+  return null;
+}
+
+function hasAnyTierAHeading(paragraphs: string[]): boolean {
+  return paragraphs.some((p) => matchTierAHeading(p) !== null);
+}
+
+function countNonWsChars(paragraphs: string[]): number {
+  let sum = 0;
+  for (const p of paragraphs) {
+    sum += p.replace(/\s+/g, '').length;
+  }
+  return sum;
+}
+
+function formatAuthorNoteLines(note: ParsedThreadPost, label: '作者前言' | '作者附言'): string[] {
+  const paras = note.ownParagraphs.length > 0 ? note.ownParagraphs : note.paragraphs;
+  if (paras.length === 0) return [];
+  const header = `── ${label}${note.createdAt ? ` · ${note.createdAt}` : ''} ──`;
+  return [header, ...paras];
+}
+
+function buildChaptersFromOpPosts(survivingPosts: ParsedThreadPost[]): {
+  chapters: ChromasoChapterEntry[];
+  mode: 'headings' | 'floors';
+} {
+  const orderedPosts = [...survivingPosts].sort((a, b) => a.numId - b.numId);
+  if (orderedPosts.length === 0) {
+    return { chapters: [], mode: 'floors' };
+  }
+
+  // Classify posts into story posts vs short standalone author notes
+  const isStoryFlags = orderedPosts.map((p) => {
+    const paras = p.ownParagraphs.length > 0 ? p.ownParagraphs : p.paragraphs;
+    if (p.ownWordCount >= 300) return true;
+    if (p.ownWordCount >= 80 && hasAnyTierAHeading(paras)) return true;
+    return false;
+  });
+
+  // Ensure a short thread still has at least one story post
+  if (!isStoryFlags.some(Boolean)) {
+    for (let i = 0; i < orderedPosts.length; i++) {
+      const paras =
+        orderedPosts[i].ownParagraphs.length > 0
+          ? orderedPosts[i].ownParagraphs
+          : orderedPosts[i].paragraphs;
+      if (paras.length > 0) isStoryFlags[i] = true;
+    }
+  }
+
+  interface StoryBlock {
+    post: ParsedThreadPost;
+    paragraphs: string[];
+    preNotes: ParsedThreadPost[];
+    trailingNotes: ParsedThreadPost[];
+  }
+
+  const storyBlocks: StoryBlock[] = [];
+  const leadingNotes: ParsedThreadPost[] = [];
+
+  for (let i = 0; i < orderedPosts.length; i++) {
+    const post = orderedPosts[i];
+    const paras = post.ownParagraphs.length > 0 ? post.ownParagraphs : post.paragraphs;
+    if (paras.length === 0) continue;
+
+    if (isStoryFlags[i]) {
+      storyBlocks.push({
+        post,
+        paragraphs: paras,
+        preNotes: storyBlocks.length === 0 && leadingNotes.length > 0 ? [...leadingNotes] : [],
+        trailingNotes: [],
+      });
+      if (storyBlocks.length === 1) leadingNotes.length = 0;
+    } else if (storyBlocks.length > 0) {
+      storyBlocks[storyBlocks.length - 1].trailingNotes.push(post);
+    } else {
+      leadingNotes.push(post);
+    }
+  }
+
+  if (storyBlocks.length === 0) {
+    return { chapters: [], mode: 'floors' };
+  }
+
+  // Pass 1: Collect Tier A and Tier B heading candidates across all storyBlocks
+  interface CandidateMarker {
+    blockIdx: number;
+    paraIdx: number;
+    tier: 'A' | 'B';
+    tierBKind?: TierBKind;
+    numValue?: number;
+    title: string;
+    isPrefaceOrChapter1?: boolean;
+    isPostLead: boolean;
+  }
+
+  const allCandidates: CandidateMarker[] = [];
+
+  for (let bIdx = 0; bIdx < storyBlocks.length; bIdx++) {
+    const paras = storyBlocks[bIdx].paragraphs;
+    let charsBeforeLine = 0;
+    for (let pIdx = 0; pIdx < paras.length; pIdx++) {
+      const line = paras[pIdx];
+      const tierA = matchTierAHeading(line);
+      if (tierA) {
+        allCandidates.push({
+          blockIdx: bIdx,
+          paraIdx: pIdx,
+          tier: 'A',
+          title: tierA.title,
+          isPrefaceOrChapter1: tierA.isPrefaceOrChapter1,
+          isPostLead: charsBeforeLine < 120,
+        });
+      } else {
+        const tierB = matchTierBHeading(line);
+        if (tierB) {
+          allCandidates.push({
+            blockIdx: bIdx,
+            paraIdx: pIdx,
+            tier: 'B',
+            tierBKind: tierB.kind,
+            numValue: tierB.numValue,
+            title: tierB.title,
+            isPrefaceOrChapter1: tierB.numValue === 1,
+            isPostLead: charsBeforeLine < 120,
+          });
+        }
+      }
+      charsBeforeLine += line.replace(/\s+/g, '').length;
+    }
+  }
+
+  // Pass 2: Decide which Tier B kinds are valid chapter markers via context validation
+  const tierACount = allCandidates.filter((c) => c.tier === 'A').length;
+  const promotedTierBKinds = new Set<TierBKind>();
+  const tierBKinds: TierBKind[] = ['digit', 'cn', 'digit-sep', 'cn-sep'];
+
+  for (const kind of tierBKinds) {
+    const ofKind = allCandidates.filter((c) => c.tier === 'B' && c.tierBKind === kind);
+    if (ofKind.length === 0) continue;
+
+    // Rule 1: Appears at the top of >= 2 separate story posts (e.g. Post 1: "1", Post 2: "2", ...)
+    const leadBlocks = new Set(ofKind.filter((c) => c.isPostLead).map((c) => c.blockIdx));
+    if (leadBlocks.size >= 2) {
+      promotedTierBKinds.add(kind);
+      continue;
+    }
+
+    // If the thread already has explicit Tier A headings, don't let intra-post numbered/Chinese lists split chapters
+    if (tierACount >= 2) {
+      continue;
+    }
+
+    // Rule 2: At least 2 non-decreasing markers separated by >= 300 chars of body prose
+    let validTransitions = 0;
+    let prevMarker: CandidateMarker | null = null;
+    for (const curr of ofKind) {
+      if (!prevMarker) {
+        prevMarker = curr;
+        continue;
+      }
+      // Compute prose chars between prevMarker and curr
+      let gapChars = 0;
+      for (let bi = prevMarker.blockIdx; bi <= curr.blockIdx; bi++) {
+        const ps = storyBlocks[bi].paragraphs;
+        const startP = bi === prevMarker.blockIdx ? prevMarker.paraIdx + 1 : 0;
+        const endP = bi === curr.blockIdx ? curr.paraIdx : ps.length;
+        for (let pi = startP; pi < endP; pi++) {
+          gapChars += ps[pi].replace(/\s+/g, '').length;
+        }
+      }
+      const prevNum = prevMarker.numValue || 0;
+      const currNum = curr.numValue || 0;
+      if (gapChars >= 300 && currNum >= prevNum) {
+        validTransitions++;
+        prevMarker = curr;
+      }
+    }
+    if (validTransitions >= 1 && ofKind.length >= 2) {
+      promotedTierBKinds.add(kind);
+    }
+  }
+
+  // Combine Tier A + promoted Tier B, filtering out back-to-back empty TOC headings (< 80 chars body)
+  const confirmedMarkersByBlock = new Map<number, CandidateMarker[]>();
+  for (let bIdx = 0; bIdx < storyBlocks.length; bIdx++) {
+    const paras = storyBlocks[bIdx].paragraphs;
+    const rawBlockMarkers = allCandidates
+      .filter(
+        (c) =>
+          c.blockIdx === bIdx &&
+          (c.tier === 'A' || (c.tierBKind && promotedTierBKinds.has(c.tierBKind)))
+      )
+      .sort((a, b) => a.paraIdx - b.paraIdx);
+
+    const filtered: CandidateMarker[] = [];
+    for (let mIdx = 0; mIdx < rawBlockMarkers.length; mIdx++) {
+      const curr = rawBlockMarkers[mIdx];
+      // Prevent Tier B adjacent to a Tier A marker within 80 chars
+      if (curr.tier === 'B' && filtered.length > 0) {
+        const prev = filtered[filtered.length - 1];
+        const charsSincePrev = countNonWsChars(paras.slice(prev.paraIdx + 1, curr.paraIdx));
+        if (prev.tier === 'A' && charsSincePrev < 80) {
+          continue;
+        }
+      }
+
+      const nextMarkerIdx =
+        mIdx + 1 < rawBlockMarkers.length ? rawBlockMarkers[mIdx + 1].paraIdx : paras.length;
+      const bodyCharsAfter = countNonWsChars(paras.slice(curr.paraIdx + 1, nextMarkerIdx));
+
+      // Skip empty TOC list items or trailing "next chapter preview" lines (< 80 chars)
+      // unless it's literally the only content in the entire post
+      if (bodyCharsAfter < 80 && paras.length > 3) {
+        continue;
+      }
+      filtered.push(curr);
+    }
+
+    if (filtered.length > 0) {
+      confirmedMarkersByBlock.set(bIdx, filtered);
+    }
+  }
+
+  const threadHasHeadings = confirmedMarkersByBlock.size > 0;
+
+  // Pass 3: Fallback when NO chapter headings were found across the entire thread -> 1 story post = 1 chapter ("第一章、第二章...")
+  if (!threadHasHeadings) {
+    const chapters: ChromasoChapterEntry[] = [];
+    for (let bIdx = 0; bIdx < storyBlocks.length; bIdx++) {
+      const block = storyBlocks[bIdx];
+      const displayIdx = chapters.length + 1;
+      const paragraphs: string[] = [];
+
+      for (const pre of block.preNotes) {
+        paragraphs.push(...formatAuthorNoteLines(pre, '作者前言'));
+      }
+      paragraphs.push(...block.paragraphs);
+      for (const note of block.trailingNotes) {
+        paragraphs.push(...formatAuthorNoteLines(note, '作者附言'));
+      }
+
+      chapters.push({
+        index: displayIdx,
+        chapterId: `ch-${displayIdx}`,
+        title: formatChineseChapterTitle(displayIdx),
+        wordCount: countNonWsChars(paragraphs),
+        publishedAt: block.post.createdAt,
+        firstPostId: block.post.id,
+        paragraphs,
+      });
+    }
+    return { chapters, mode: 'floors' };
+  }
+
+  // Pass 4: Split into chapters using confirmed headings, merging short preambles & trailing notes
+  interface WorkingChapter {
+    title: string;
+    publishedAt?: string;
+    firstPostId: string;
+    paragraphs: string[];
+  }
+
+  const AUTHOR_META_START_RE =
+    /^(?:关于|这是我|写到这里|写完这章|稍微解释|解释一下|补充说明|作者的话|推书|感谢|抱歉|请假|设定里|倒不是|顺便一提)/;
+
+  const working: WorkingChapter[] = [];
+  let pendingPreambleLines: string[] = [];
+
+  for (let bIdx = 0; bIdx < storyBlocks.length; bIdx++) {
+    const block = storyBlocks[bIdx];
+    for (const pre of block.preNotes) {
+      pendingPreambleLines.push(...formatAuthorNoteLines(pre, '作者前言'));
+    }
+
+    const markers = confirmedMarkersByBlock.get(bIdx) || [];
+
+    if (markers.length === 0) {
+      // Unheaded block inside a headed thread: detect author meta-commentary / short afterwords vs genuine chapter
+      const blockChars = countNonWsChars(block.paragraphs);
+      const firstPara = (block.paragraphs[0] || '').trim();
+      const avgWorkingChars =
+        working.length > 0
+          ? working.reduce((sum, w) => sum + countNonWsChars(w.paragraphs), 0) / working.length
+          : 0;
+      const isAuthorMeta =
+        working.length > 0 &&
+        ((AUTHOR_META_START_RE.test(firstPara) && blockChars < 1200) ||
+          blockChars < 450 ||
+          (avgWorkingChars >= 1200 && blockChars < 800));
+
+      if (isAuthorMeta) {
+        working[working.length - 1].paragraphs.push(
+          ...formatAuthorNoteLines(block.post, '作者附言')
+        );
+      } else {
+        const nextIdx = working.length + 1;
+        const paras: string[] = [];
+        if (pendingPreambleLines.length > 0) {
+          paras.push(...pendingPreambleLines);
+          pendingPreambleLines = [];
+        }
+        paras.push(...block.paragraphs);
+        working.push({
+          title: formatChineseChapterTitle(nextIdx),
+          publishedAt: block.post.createdAt,
+          firstPostId: block.post.id,
+          paragraphs: paras,
+        });
+      }
+    } else {
+      const firstMarker = markers[0];
+      if (firstMarker.paraIdx > 0) {
+        const leadingSlice = block.paragraphs.slice(0, firstMarker.paraIdx);
+        const leadingChars = countNonWsChars(leadingSlice);
+        if (leadingChars >= 400) {
+          if (working.length > 0) {
+            // Continuation of previous chapter from earlier post
+            working[working.length - 1].paragraphs.push(...leadingSlice);
+          } else {
+            // Substantive opening story before first explicit heading
+            const paras = [...pendingPreambleLines, ...leadingSlice];
+            pendingPreambleLines = [];
+            working.push({
+              title: firstMarker.isPrefaceOrChapter1 ? '序章' : '第一章',
+              publishedAt: block.post.createdAt,
+              firstPostId: block.post.id,
+              paragraphs: paras,
+            });
+          }
+        } else if (leadingChars > 0) {
+          // Short preamble / author notice before heading -> attach to upcoming chapter
+          pendingPreambleLines.push(...leadingSlice);
+        }
+      }
+
+      for (let mIdx = 0; mIdx < markers.length; mIdx++) {
+        const curr = markers[mIdx];
+        const nextStart =
+          mIdx + 1 < markers.length ? markers[mIdx + 1].paraIdx : block.paragraphs.length;
+        const bodySlice = block.paragraphs.slice(curr.paraIdx + 1, nextStart);
+        const chapterParas: string[] = [];
+
+        if (pendingPreambleLines.length > 0) {
+          chapterParas.push('── 作者前言 ──', ...pendingPreambleLines, '── 正文 ──');
+          pendingPreambleLines = [];
+        }
+        chapterParas.push(...bodySlice);
+
+        working.push({
+          title: curr.title,
+          publishedAt: block.post.createdAt,
+          firstPostId: block.post.id,
+          paragraphs: chapterParas,
+        });
+      }
+    }
+
+    // Merge trailing standalone author remarks from subsequent non-story posts onto the last chapter of this block
+    if (block.trailingNotes.length > 0 && working.length > 0) {
+      const target = working[working.length - 1];
+      for (const note of block.trailingNotes) {
+        target.paragraphs.push(...formatAuthorNoteLines(note, '作者附言'));
+      }
+    }
+  }
+
+  // Safety: if any trailing preamble remained without a following chapter
+  if (pendingPreambleLines.length > 0 && working.length > 0) {
+    working[working.length - 1].paragraphs.push(...pendingPreambleLines);
+  }
+
+  const chapters: ChromasoChapterEntry[] = working.map((w, idx) => ({
+    index: idx + 1,
+    chapterId: `ch-${idx + 1}`,
+    title: w.title,
+    wordCount: countNonWsChars(w.paragraphs),
+    publishedAt: w.publishedAt,
+    firstPostId: w.firstPostId,
+    paragraphs: w.paragraphs,
+  }));
+
+  return { chapters, mode: 'headings' };
+}
+
+class ChromasoChallengeError extends Error {
+  constructor() {
+    super('M系镜像需要人机验证，请导入 Cookie 后重试');
+    this.name = 'ChromasoChallengeError';
+  }
+}
+
+function buildUnfilteredThreadPath(threadId: string, pageNum: number): string {
+  const offset = (pageNum - 1) * 20;
+  return offset > 0
+    ? `/thread/${encodeURIComponent(threadId)}/+${offset}`
+    : `/thread/${encodeURIComponent(threadId)}`;
+}
+
+function toNonOpComments(
+  posts: ParsedThreadPost[],
+  opAuthor: string,
+  opAuthorId: string | undefined,
+  floorOffset = 0
+): UnifiedComment[] {
+  return posts
+    .filter((post) => !isSameChromasoAuthor(post, opAuthor, opAuthorId))
+    .map((post, idx) => ({
+      id: post.id,
+      author: post.author,
+      authorId: post.authorId,
+      avatarUrl: post.avatarUrl,
+      createdAt: post.createdAt,
+      floor: floorOffset + idx + 1,
+      contentHtml: post.bodyHtml,
+      votes: post.votes,
+      isOp: false,
+    }));
+}
+
+async function getOrBuildChromasoThreadIndex(
+  vault: UserSessionVault,
+  threadId: string
+): Promise<ThreadResolvedIndex> {
+  const origin = getSiteOrigin(vault.chromaso.baseUrl);
+  const authMarker =
+    vault.chromaso.loggedInUser ||
+    (Object.keys(vault.chromaso.cookies).length > 0 ? 'cookie' : 'anon');
+  const cacheKey = `${origin}:${threadId}:${authMarker}`;
+
+  const cached = threadResolvedIndexCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached;
+  }
+
+  const pending = inFlightThreadIndex.get(cacheKey);
+  if (pending) {
+    return pending;
+  }
+
+  const buildPromise = (async (): Promise<ThreadResolvedIndex> => {
+    const page1Res = await fetchFromSite(vault, 'chromaso', buildUnfilteredThreadPath(threadId, 1));
+    if (page1Res.isChallenge) {
+      throw new ChromasoChallengeError();
+    }
+
+    const page1Parsed = parsePostsFromThreadHtml(page1Res.text);
+    const opPost = page1Parsed.posts[0];
+    const opAuthor = opPost?.author || '社区作者';
+    const opAuthorId = page1Parsed.showAuthorId || opPost?.authorId;
+    const unfilteredTotalPages = Math.max(1, page1Parsed.totalPages);
+
+    const summarySource =
+      opPost?.ownParagraphs && opPost.ownParagraphs.length > 0
+        ? opPost.ownParagraphs
+        : opPost?.paragraphs || [];
+    const summaryText =
+      summarySource.length > 0
+        ? summarySource.slice(0, 3).join(' ')
+        : 'M系镜像社区小说连载主题';
+
+    const page1Comments = toNonOpComments(page1Parsed.posts, opAuthor, opAuthorId, 0);
+
+    // Collect all OP posts cleanly via ?show=<opAuthorId> (only 1~4 requests instead of scanning water pages)
+    const allOpPosts: ParsedThreadPost[] = [];
+    const seenOpPostIds = new Set<string>();
+    const pushOpPosts = (posts: ParsedThreadPost[]) => {
+      for (const p of posts) {
+        if (!isSameChromasoAuthor(p, opAuthor, opAuthorId)) continue;
+        if (seenOpPostIds.has(p.id)) continue;
+        seenOpPostIds.add(p.id);
+        allOpPosts.push(p);
+      }
+    };
+
+    pushOpPosts(page1Parsed.posts);
+
+    let usedUnfilteredFallback = false;
+
+    if (unfilteredTotalPages > 1) {
+      if (opAuthorId) {
+        const showPage1Path = `/thread/${encodeURIComponent(threadId)}?show=${encodeURIComponent(opAuthorId)}`;
+        const showPage1Res = await fetchFromSite(vault, 'chromaso', showPage1Path).catch(() => null);
+        if (showPage1Res && !showPage1Res.isChallenge && showPage1Res.status === 200) {
+          const showPage1Parsed = parsePostsFromThreadHtml(showPage1Res.text);
+          pushOpPosts(showPage1Parsed.posts);
+
+          const showTotalPages = Math.min(30, Math.max(1, showPage1Parsed.totalPages));
+          if (showTotalPages > 1) {
+            const remainingShow = Array.from({ length: showTotalPages - 1 }, (_, i) => i + 2);
+            const SHOW_BATCH = 6;
+            for (let i = 0; i < remainingShow.length; i += SHOW_BATCH) {
+              const batch = remainingShow.slice(i, i + SHOW_BATCH);
+              const settled = await Promise.all(
+                batch.map(async (sp) => {
+                  const spPath = `/thread/${encodeURIComponent(threadId)}/+${(sp - 1) * 20}?show=${encodeURIComponent(opAuthorId)}`;
+                  const spRes = await fetchFromSite(vault, 'chromaso', spPath, {
+                    timeoutMs: 8000,
+                  }).catch(() => null);
+                  if (!spRes || spRes.isChallenge || spRes.status !== 200) return null;
+                  return parsePostsFromThreadHtml(spRes.text);
+                })
+              );
+              for (const parsedShow of settled) {
+                if (parsedShow) pushOpPosts(parsedShow.posts);
+              }
+            }
+          }
+        } else {
+          usedUnfilteredFallback = true;
+        }
+      } else {
+        usedUnfilteredFallback = true;
+      }
+
+      if (usedUnfilteredFallback) {
+        const fallbackLimit = Math.min(unfilteredTotalPages, 25);
+        const restPages = Array.from({ length: fallbackLimit - 1 }, (_, i) => i + 2);
+        const FB_BATCH = 8;
+        for (let i = 0; i < restPages.length; i += FB_BATCH) {
+          const batch = restPages.slice(i, i + FB_BATCH);
+          const settled = await Promise.all(
+            batch.map(async (pNum) => {
+              const pRes = await fetchFromSite(
+                vault,
+                'chromaso',
+                buildUnfilteredThreadPath(threadId, pNum),
+                { timeoutMs: 8000 }
+              ).catch(() => null);
+              if (!pRes || pRes.isChallenge || pRes.status !== 200) return null;
+              return parsePostsFromThreadHtml(pRes.text);
+            })
+          );
+          for (const item of settled) {
+            if (item) pushOpPosts(item.posts);
+          }
+        }
+      }
+    }
+
+    // Delete quote-replies & placeholder bumps
+    const nonQuoteNonPlaceholder = allOpPosts.filter(
+      (p) => !p.hasQuoteCite && !isPlaceholderOpPost(p)
+    );
+    const filteredQuoteReplyCount = allOpPosts.filter((p) => p.hasQuoteCite).length;
+
+    let survivingPosts = nonQuoteNonPlaceholder;
+    if (survivingPosts.length === 0) {
+      const nonPlaceholder = allOpPosts.filter((p) => !isPlaceholderOpPost(p));
+      const fallbackPool = nonPlaceholder.length > 0 ? nonPlaceholder : allOpPosts;
+      survivingPosts = fallbackPool.map((p) =>
+        p.ownParagraphs.length > 0 ? p : { ...p, ownParagraphs: p.paragraphs }
+      );
+    }
+
+    const { chapters, mode } = buildChaptersFromOpPosts(survivingPosts);
+
+    const resolved: ThreadResolvedIndex = {
+      title: stripHtmlToText(page1Parsed.title, 'M系镜像主题帖'),
+      tags: page1Parsed.tags,
+      opAuthor: stripHtmlToText(opAuthor, '社区作者'),
+      opAuthorId,
+      unfilteredTotalPages,
+      page1Comments,
+      summaryText,
+      updatedAt: opPost?.createdAt,
+      chapters,
+      chapterSourceMode: mode,
+      filteredQuoteReplyCount,
+      expiresAt: Date.now() + THREAD_WORDCOUNT_TTL_MS,
+    };
+
+    setBoundedThreadIndexCache(cacheKey, resolved);
+    return resolved;
+  })();
+
+  inFlightThreadIndex.set(cacheKey, buildPromise);
+  try {
+    return await buildPromise;
+  } finally {
+    inFlightThreadIndex.delete(cacheKey);
+  }
 }
 
 export async function getChromasoThreadDetail(
@@ -1496,89 +2441,135 @@ export async function getChromasoThreadDetail(
   page = 1
 ): Promise<UnifiedBookDetail> {
   const origin = getSiteOrigin(vault.chromaso.baseUrl);
-  const offset = (page - 1) * 20;
-  const path =
-    offset > 0
-      ? `/thread/${encodeURIComponent(threadId)}/+${offset}`
-      : `/thread/${encodeURIComponent(threadId)}`;
-
-  const [res, page1Res] = await Promise.all([
-    fetchFromSite(vault, 'chromaso', path),
-    page > 1
-      ? fetchFromSite(vault, 'chromaso', `/thread/${encodeURIComponent(threadId)}`)
-      : Promise.resolve(null),
-  ]);
-
-  if (res.isChallenge) {
-    throw new Error('M系镜像需要人机验证，请导入 Cookie 后重试');
+  let index: ThreadResolvedIndex;
+  try {
+    index = await getOrBuildChromasoThreadIndex(vault, threadId);
+  } catch (err) {
+    if (err instanceof ChromasoChallengeError) {
+      throw new Error(err.message);
+    }
+    throw err;
   }
 
-  const parsed = parsePostsFromThreadHtml(res.text);
-  const page1Parsed = page1Res ? parsePostsFromThreadHtml(page1Res.text) : parsed;
-  const opPost = page1Parsed.posts[0];
-  const opAuthor = opPost?.author || '社区作者';
-  const opAuthorId = opPost?.authorId;
-  const summaryText = opPost
-    ? opPost.paragraphs.slice(0, 3).join(' ')
-    : 'M系镜像社区小说连载主题';
+  let comments = index.page1Comments;
+  let commentsHasMore = index.unfilteredTotalPages > 1;
+  if (page > 1) {
+    const commentRes = await getChromasoComments(vault, threadId, page);
+    comments = commentRes.comments;
+    commentsHasMore = commentRes.hasMore;
+  }
+
+  const baseShowPath = index.opAuthorId
+    ? `/thread/${encodeURIComponent(threadId)}?show=${encodeURIComponent(index.opAuthorId)}`
+    : `/thread/${encodeURIComponent(threadId)}`;
+
+  const chapters: UnifiedChapterSummary[] = index.chapters.map((entry) => ({
+    id: entry.chapterId,
+    index: entry.index,
+    title: entry.title,
+    wordCount: entry.wordCount > 0 ? entry.wordCount : undefined,
+    author: index.opAuthor,
+    sourcePath: `${baseShowPath}#${entry.firstPostId}`,
+  }));
 
   const book: UnifiedBook = {
     id: threadId,
     source: 'chromaso',
     sourceName: 'M系镜像',
-    title: stripHtmlToText(parsed.title, 'M系镜像主题帖'),
-    author: stripHtmlToText(opAuthor, '社区作者'),
-    authorId: opAuthorId,
+    title: index.title,
+    author: index.opAuthor,
+    authorId: index.opAuthorId,
     category: 'M系镜像',
-    tags: parsed.tags,
-    summary: summaryText.slice(0, 260),
-    chapterCount: parsed.totalPages,
-    updatedAt: opPost?.createdAt,
+    tags: index.tags,
+    summary: index.summaryText.slice(0, 260),
+    chapterCount: chapters.length,
+    updatedAt: index.updatedAt,
     sourcePath: `/thread/${threadId}`,
     externalUrl: `${origin}/thread/${threadId}`,
   };
-
-  const chapters: UnifiedChapterSummary[] = [];
-  for (let p = 1; p <= parsed.totalPages; p++) {
-    const pOff = (p - 1) * 20;
-    chapters.push({
-      id: `page-${p}`,
-      index: p,
-      title:
-        p === 1
-          ? `第 1 页 · 楼主首章与作者更新`
-          : `第 ${p} 页 · 后续章节（自动过滤非作者评论）`,
-      author: opAuthor,
-      sourcePath: pOff > 0 ? `/thread/${threadId}/+${pOff}` : `/thread/${threadId}`,
-    });
-  }
-
-  const nonOpPosts = parsed.posts.filter((post) =>
-    opAuthorId && post.authorId ? post.authorId !== opAuthorId : post.author !== opAuthor
-  );
-
-  const comments: UnifiedComment[] = nonOpPosts.map((post, idx) => ({
-    id: post.id,
-    author: post.author,
-    authorId: post.authorId,
-    avatarUrl: post.avatarUrl,
-    createdAt: post.createdAt,
-    floor: idx + 1,
-    contentHtml: post.bodyHtml,
-    votes: post.votes,
-    isOp: false,
-  }));
 
   return {
     book,
     chapters,
     comments,
     commentsTotal: comments.length,
-    totalPages: parsed.totalPages,
+    commentsHasMore,
+    totalPages: chapters.length,
     currentPage: page,
     authorOnlySupported: true,
     canComment: true,
   };
+}
+
+export async function getChromasoComments(
+  vault: UserSessionVault,
+  threadId: string,
+  page = 1
+): Promise<{
+  comments: UnifiedComment[];
+  total: number;
+  page: number;
+  hasMore: boolean;
+}> {
+  const origin = getSiteOrigin(vault.chromaso.baseUrl);
+  const authMarker =
+    vault.chromaso.loggedInUser ||
+    (Object.keys(vault.chromaso.cookies).length > 0 ? 'cookie' : 'anon');
+  const cachedIndex = threadResolvedIndexCache.get(`${origin}:${threadId}:${authMarker}`);
+  const offset = (page - 1) * 20;
+  const path = buildUnfilteredThreadPath(threadId, page);
+
+  const needPage1 = page > 1 && (!cachedIndex || cachedIndex.expiresAt <= Date.now());
+  const [res, page1Res] = await Promise.all([
+    fetchFromSite(vault, 'chromaso', path),
+    needPage1 ? fetchFromSite(vault, 'chromaso', buildUnfilteredThreadPath(threadId, 1)) : Promise.resolve(null),
+  ]);
+
+  if (res.isChallenge || res.status !== 200) {
+    return { comments: [], total: 0, page, hasMore: false };
+  }
+
+  const parsed = parsePostsFromThreadHtml(res.text);
+  const page1Parsed = page1Res ? parsePostsFromThreadHtml(page1Res.text) : page === 1 ? parsed : null;
+  const opAuthor =
+    cachedIndex && cachedIndex.expiresAt > Date.now()
+      ? cachedIndex.opAuthor
+      : page1Parsed?.posts[0]?.author || '社区作者';
+  const opAuthorId =
+    cachedIndex && cachedIndex.expiresAt > Date.now()
+      ? cachedIndex.opAuthorId
+      : page1Parsed?.showAuthorId || page1Parsed?.posts[0]?.authorId;
+
+  const comments = toNonOpComments(parsed.posts, opAuthor, opAuthorId, offset);
+
+  return {
+    comments,
+    total: comments.length,
+    page,
+    hasMore: page < parsed.totalPages,
+  };
+}
+
+function resolveChapterEntry(
+  chapters: ChromasoChapterEntry[],
+  chapterId: string
+): ChromasoChapterEntry | null {
+  if (chapters.length === 0) return null;
+
+  const chMatch = chapterId.match(/^ch-(\d+)$/);
+  if (chMatch) {
+    const idx = Math.max(0, Math.min(chapters.length - 1, parseInt(chMatch[1], 10) - 1));
+    return chapters[idx];
+  }
+
+  // Legacy bookmark compatibility (`orig-page-N`, `author-page-N`, `page-N`)
+  const legacyMatch = chapterId.match(/^(?:orig-page|author-page|page)-(\d+)$/);
+  if (legacyMatch) {
+    const idx = Math.max(0, Math.min(chapters.length - 1, parseInt(legacyMatch[1], 10) - 1));
+    return chapters[idx];
+  }
+
+  return chapters[0];
 }
 
 export async function getChromasoChapter(
@@ -1586,134 +2577,86 @@ export async function getChromasoChapter(
   threadId: string,
   chapterId: string,
   authorOnly = true,
-  direction: 'next' | 'prev' = 'next'
+  _direction: 'next' | 'prev' = 'next'
 ): Promise<UnifiedChapterContent> {
-  const pageMatch = chapterId.match(/^page-(\d+)$/);
-  const pageNum = pageMatch ? Math.max(1, parseInt(pageMatch[1], 10)) : 1;
-  const buildPath = (p: number) =>
-    p > 1 ? `/thread/${encodeURIComponent(threadId)}/+${(p - 1) * 20}` : `/thread/${encodeURIComponent(threadId)}`;
-  const path = buildPath(pageNum);
+  let index: ThreadResolvedIndex;
+  try {
+    index = await getOrBuildChromasoThreadIndex(vault, threadId);
+  } catch (err) {
+    if (err instanceof ChromasoChallengeError) {
+      return {
+        source: 'chromaso',
+        bookId: threadId,
+        bookTitle: 'M系镜像',
+        chapterId,
+        title: '需要验证',
+        author: '',
+        paragraphs: [],
+        comments: [],
+        sourcePath: buildUnfilteredThreadPath(threadId, 1),
+        canRead: false,
+        challengeRequired: true,
+      };
+    }
+    throw err;
+  }
 
-  // Always anchor OP author from page 1 (+0) so page 2+ never mistakes a commenter for the author!
-  const [res, page1Res] = await Promise.all([
-    fetchFromSite(vault, 'chromaso', path),
-    pageNum > 1
-      ? fetchFromSite(vault, 'chromaso', `/thread/${encodeURIComponent(threadId)}`)
-      : Promise.resolve(null),
-  ]);
-
-  if (res.isChallenge) {
+  const entry = resolveChapterEntry(index.chapters, chapterId);
+  if (!entry) {
     return {
       source: 'chromaso',
       bookId: threadId,
-      bookTitle: 'M系镜像',
+      bookTitle: index.title,
       chapterId,
-      title: '需要验证',
-      author: '',
+      title: '第一章',
+      author: index.opAuthor,
+      authorId: index.opAuthorId,
       paragraphs: [],
       comments: [],
-      sourcePath: path,
+      sourcePath: buildUnfilteredThreadPath(threadId, 1),
       canRead: false,
-      challengeRequired: true,
+      authorOnlyMode: authorOnly,
+      lockReason: '该章节暂无作者正文内容，可能需要登录 M系镜像 账号查看。',
     };
   }
 
-  const parsed = parsePostsFromThreadHtml(res.text);
-  const page1Parsed = page1Res ? parsePostsFromThreadHtml(page1Res.text) : parsed;
-  const opPost = page1Parsed.posts[0];
-  const mainAuthor = opPost?.author || '社区作者';
-  const mainAuthorId = opPost?.authorId;
+  const entryIdx = index.chapters.indexOf(entry);
+  const prevChapterId = entryIdx > 0 ? index.chapters[entryIdx - 1].chapterId : null;
+  const nextChapterId =
+    entryIdx >= 0 && entryIdx < index.chapters.length - 1
+      ? index.chapters[entryIdx + 1].chapterId
+      : null;
 
-  const isOpPost = (p: (typeof parsed.posts)[number]) =>
-    mainAuthorId && p.authorId ? p.authorId === mainAuthorId : p.author === mainAuthor;
+  const comments = !authorOnly ? index.page1Comments : [];
+  const commentsHasMore = !authorOnly ? index.unfilteredTotalPages > 1 : false;
 
-  let effectivePageNum = pageNum;
-  let effectivePath = path;
-  let effectiveParsed = parsed;
-  let effectiveSelectedPosts = authorOnly ? parsed.posts.filter(isOpPost) : parsed.posts;
-  let accumulatedFiltered = Math.max(0, parsed.posts.length - effectiveSelectedPosts.length);
-  const skippedPages: number[] = [];
-
-  if (authorOnly && effectiveSelectedPosts.length === 0 && parsed.posts.length > 0) {
-    skippedPages.push(pageNum);
-    for (let step = 1; step <= 5; step++) {
-      const candidatePage = direction === 'prev' ? pageNum - step : pageNum + step;
-      if (candidatePage < 1 || candidatePage > effectiveParsed.totalPages) break;
-
-      const candPath = buildPath(candidatePage);
-      const candRes = await fetchFromSite(vault, 'chromaso', candPath).catch(() => null);
-      if (!candRes || candRes.isChallenge || candRes.status !== 200) break;
-
-      const candParsed = parsePostsFromThreadHtml(candRes.text);
-      const candSelected = candParsed.posts.filter(isOpPost);
-      effectivePageNum = candidatePage;
-      effectivePath = candPath;
-      effectiveParsed = candParsed;
-
-      if (candSelected.length > 0) {
-        effectiveSelectedPosts = candSelected;
-        accumulatedFiltered += Math.max(0, candParsed.posts.length - candSelected.length);
-        break;
-      }
-
-      skippedPages.push(candidatePage);
-      accumulatedFiltered += candParsed.posts.length;
-    }
-  }
-
-  const paragraphs: string[] = [];
-  for (const post of effectiveSelectedPosts) {
-    if (effectiveSelectedPosts.length > 1) {
-      paragraphs.push(`── ${post.author}${post.createdAt ? ` · ${post.createdAt}` : ''} ──`);
-    }
-    paragraphs.push(...post.paragraphs);
-  }
-
-  if (authorOnly && effectiveSelectedPosts.length === 0 && effectiveParsed.posts.length > 0) {
-    paragraphs.push(
-      `已自动跳过 ${skippedPages.length} 个纯评论页（第 ${skippedPages.join('、')} 页），共滤除 ${accumulatedFiltered} 条非作者评论，暂未遇到作者更新。可继续点击「${direction === 'prev' ? '上一章' : '下一章'}」向后检索，或切换为「全部楼层」。`
-    );
-  }
-
-  const comments: UnifiedComment[] = effectiveParsed.posts.map((post, idx) => ({
-    id: post.id,
-    author: post.author,
-    authorId: post.authorId,
-    avatarUrl: post.avatarUrl,
-    createdAt: post.createdAt,
-    floor: (effectivePageNum - 1) * 20 + idx + 1,
-    contentHtml: post.bodyHtml,
-    votes: post.votes,
-    isOp: isOpPost(post),
-  }));
-
-  const effectiveChapterId = `page-${effectivePageNum}`;
+  const baseShowPath = index.opAuthorId
+    ? `/thread/${encodeURIComponent(threadId)}?show=${encodeURIComponent(index.opAuthorId)}`
+    : `/thread/${encodeURIComponent(threadId)}`;
 
   return {
     source: 'chromaso',
     bookId: threadId,
-    bookTitle: effectiveParsed.title,
-    chapterId: effectiveChapterId,
-    title:
-      effectivePageNum === 1
-        ? effectiveParsed.title
-        : `${effectiveParsed.title}（第 ${effectivePageNum} 页）`,
-    author: mainAuthor,
-    authorId: mainAuthorId,
-    publishedAt: opPost?.createdAt || effectiveParsed.posts[0]?.createdAt,
-    paragraphs,
-    prevChapterId: effectivePageNum > 1 ? `page-${effectivePageNum - 1}` : null,
-    nextChapterId:
-      effectivePageNum < effectiveParsed.totalPages ? `page-${effectivePageNum + 1}` : null,
+    bookTitle: index.title,
+    chapterId: entry.chapterId,
+    title: entry.title,
+    author: index.opAuthor,
+    authorId: index.opAuthorId,
+    publishedAt: entry.publishedAt || index.updatedAt,
+    wordCount: entry.wordCount > 0 ? entry.wordCount : undefined,
+    paragraphs: entry.paragraphs,
+    prevChapterId,
+    nextChapterId,
     comments,
-    sourcePath: effectivePath,
-    canRead: paragraphs.length > 0,
+    commentsTotal: comments.length,
+    commentsHasMore,
+    sourcePath: `${baseShowPath}#${entry.firstPostId}`,
+    canRead: entry.paragraphs.length > 0,
     authorOnlyMode: authorOnly,
-    filteredReplyCount: accumulatedFiltered,
-    skippedPages: effectiveSelectedPosts.length > 0 && skippedPages.length > 0 ? skippedPages : undefined,
+    filteredReplyCount: index.filteredQuoteReplyCount,
     lockReason:
-      paragraphs.length === 0
-        ? '该页面暂无正文内容，可能是隐藏楼层或需要登录 M系镜像 账号查看。'
+      entry.paragraphs.length === 0
+        ? '该章节暂无作者正文内容，可能需要登录 M系镜像 账号查看。'
         : undefined,
   };
 }

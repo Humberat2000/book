@@ -3,6 +3,7 @@ import { fetchFromSite } from '../httpClient.ts';
 import { sanitizeHtmlContent } from '../security.ts';
 import { getSiteOrigin, type UserSessionVault } from '../sessionStore.ts';
 import { stripHtmlToText } from '../textClean.ts';
+import { expandZhVariants, normalizeForTagMatch } from '../zhNormalize.ts';
 import type {
   AccountLikeItem,
   AuthorProfileResponse,
@@ -551,8 +552,6 @@ function mapPixivNovelItem(
   if (xRestrict === 1) mappedTags.push({ id: 'R-18', name: 'R-18' });
   if (xRestrict === 2) mappedTags.push({ id: 'R-18G', name: 'R-18G' });
   if (aiType === 2) mappedTags.push({ id: 'AI生成', name: 'AI生成' });
-  const langLabel = formatLanguageTag(lang);
-  if (langLabel) mappedTags.push({ name: langLabel });
 
   for (const t of rawTags) {
     if (!t || mappedTags.length >= 9) continue;
@@ -637,7 +636,6 @@ function mapPixivIllustItem(
   if (xRestrict === 1) mappedTags.push({ id: 'R-18', name: 'R-18' });
   if (xRestrict === 2) mappedTags.push({ id: 'R-18G', name: 'R-18G' });
   if (aiType === 2) mappedTags.push({ id: 'AI生成', name: 'AI生成' });
-  if (pageCount > 1) mappedTags.push({ name: `${pageCount}P` });
 
   for (const t of rawTags) {
     if (!t || mappedTags.length >= 9) continue;
@@ -740,12 +738,11 @@ function isPureChineseTag(tag: BookTag): boolean {
   if (!raw) return false;
   if (/[\u3040-\u30ff\uac00-\ud7af]/.test(raw)) return false;
   if (JAPANESE_KANJI_TAG_RE.test(raw)) return false;
-  // Exclude Japanese Shinjitai / non-Simplified-Chinese common tag characters when combined with foreign translation
-  if (tag.name.includes('(') && !/\(中文/.test(tag.name)) return false;
+  if (tag.name.includes('(') && !/\([^)]*[\u4e00-\u9fff]/.test(tag.name)) return false;
   if (/中文|简体|繁體|繁体|漢化|国创/.test(raw) || /\(中文/.test(tag.name)) return true;
   if (/[\u4e00-\u9fff]/.test(raw)) {
-    // Reject tags with Japanese-exclusive Shinjitai kanji like 絵/説/読/転/従/悪/黒/駅/剣/竜/気/実/楽/歳/桜
-    if (/[絵説読転従悪黒駅剣竜気実楽歳桜広権観応戦厳単巣択昼暁条栄検歴残殺決没沢浄浅浜涙渉渋満滝霊静響頼騒髪鶏麦黄黙]/.test(raw)) {
+    // Reject only strictly Japanese-exclusive Shinjitai/Kokuji characters (never reject valid Simplified/Traditional Chinese like 黄/静/浅/残/决/没/杀/麦)
+    if (/[絵説読転従駅剣気実楽歳桜広権観応戦厳単巣択暁栄検歴渋滝霊]/.test(raw)) {
       return false;
     }
     return true;
@@ -796,7 +793,7 @@ async function gatherLivePixivTags(vault: UserSessionVault): Promise<BookTag[]> 
     });
   };
 
-  const cpsSeeds = ['中文', '原创', '同人', '纯爱', '言情', '耽美', '快穿', '原神', '明日方舟'];
+  const cpsSeeds = ['中文', '原创', '同人', '纯爱', '言情', '耽美', '快穿', '调教', '催眠', '触手', '原神', '明日方舟'];
 
   const [
     topNovelRes,
@@ -1049,132 +1046,247 @@ export async function suggestPixivTags(
   const q = rawQuery.trim();
   if (!q) return PIXIV_CURATED_TAGS.slice(0, 24);
 
+  const origin = getPixivOrigin(vault);
+  const variants = expandZhVariants(q).slice(0, 2);
+  const normVariants = variants.map((v) => normalizeForTagMatch(v));
   const results: BookTag[] = [];
-  const seen = new Set<string>();
-  const add = (tag: BookTag) => {
-    const k = (tag.id || cleanTagId(tag.name)).toLowerCase();
-    if (!k || seen.has(k)) return;
-    seen.add(k);
-    results.push(tag);
+  const indexByKey = new Map<string, number>();
+
+  const addOrMerge = (tag: BookTag) => {
+    const key = (tag.id || cleanTagId(tag.name)).toLowerCase();
+    if (!key) return;
+    const existingIdx = indexByKey.get(key);
+    if (existingIdx !== undefined) {
+      const existing = results[existingIdx];
+      if (tag.name.length > existing.name.length) existing.name = tag.name;
+      if (typeof tag.usageCount === 'number' && (!existing.usageCount || tag.usageCount > existing.usageCount)) {
+        existing.usageCount = tag.usageCount;
+      }
+      return;
+    }
+    indexByKey.set(key, results.length);
+    results.push({ ...tag });
   };
 
-  const origin = getPixivOrigin(vault);
-  const [cpsRes, ajaxTagsRes] = await Promise.all([
-    fetchFromSite(
-      vault,
-      'pixiv',
-      `${origin}/rpc/cps.php?keyword=${encodeURIComponent(q)}&lang=zh`,
-      { timeoutMs: 8000, headers: { Accept: 'application/json' } }
-    ).catch(() => null),
-    fetchFromSite(
-      vault,
-      'pixiv',
-      `${origin}/ajax/search/tags/${encodeURIComponent(q)}?lang=zh`,
-      { timeoutMs: 8000, headers: { Accept: 'application/json' } }
-    ).catch(() => null),
-  ]);
+  const matchesQuery = (candidate: string): boolean => {
+    const norm = normalizeForTagMatch(candidate);
+    return normVariants.some((nv) => norm.includes(nv));
+  };
 
-  if (cpsRes && cpsRes.status === 200) {
-    try {
-      const cpsJson = JSON.parse(cpsRes.text || '{}') as {
-        candidates?: Array<{
-          tag_name?: string;
-          tag_translation?: string;
-          access_count?: string | number;
-          type?: string;
-        }>;
-      };
-      if (Array.isArray(cpsJson.candidates)) {
-        for (const item of cpsJson.candidates) {
-          if (!item?.tag_name) continue;
-          const trans =
-            item.tag_translation && item.tag_translation !== item.tag_name
-              ? `${item.tag_name} (${item.tag_translation})`
-              : item.tag_name;
-          const cnt = item.access_count ? Number(item.access_count) : undefined;
-          add({
-            id: item.tag_name,
-            name: trans,
-            usageCount: cnt && Number.isFinite(cnt) ? cnt : undefined,
-          });
+  // Query cps.php + /ajax/search/tags/{v} across Simp/Trad variants in parallel
+  const variantResponses = await Promise.all(
+    variants.map(async (v) => {
+      const [cpsRes, ajaxTagsRes] = await Promise.all([
+        fetchFromSite(
+          vault,
+          'pixiv',
+          `${origin}/rpc/cps.php?keyword=${encodeURIComponent(v)}&lang=zh`,
+          { timeoutMs: 8000, headers: { Accept: 'application/json' } }
+        ).catch(() => null),
+        fetchFromSite(
+          vault,
+          'pixiv',
+          `${origin}/ajax/search/tags/${encodeURIComponent(v)}?lang=zh`,
+          { timeoutMs: 8000, headers: { Accept: 'application/json' } }
+        ).catch(() => null),
+      ]);
+      return { variant: v, cpsRes, ajaxTagsRes };
+    })
+  );
+
+  for (const { cpsRes, ajaxTagsRes } of variantResponses) {
+    if (cpsRes && cpsRes.status === 200) {
+      try {
+        const cpsJson = JSON.parse(cpsRes.text || '{}') as {
+          candidates?: Array<{
+            tag_name?: string;
+            tag_translation?: string;
+            access_count?: string | number;
+          }>;
+        };
+        if (Array.isArray(cpsJson.candidates)) {
+          for (const item of cpsJson.candidates) {
+            if (!item?.tag_name) continue;
+            const trans =
+              item.tag_translation && item.tag_translation !== item.tag_name
+                ? `${item.tag_name} (${item.tag_translation})`
+                : item.tag_name;
+            const cnt = item.access_count ? Number(item.access_count) : undefined;
+            addOrMerge({
+              id: item.tag_name,
+              name: trans,
+              usageCount: cnt && Number.isFinite(cnt) ? cnt : undefined,
+            });
+          }
         }
-      }
-    } catch {
-      // ignore parse failure
-    }
-  }
-
-  if (ajaxTagsRes && ajaxTagsRes.status === 200) {
-    const parsed = mapPixivApiJson<
-      Array<{
-        tag_name?: string;
-        tag_translation?: string;
-        cnt?: number;
-      }>
-    >(ajaxTagsRes.text);
-    if (parsed.ok && Array.isArray(parsed.body)) {
-      for (const item of parsed.body) {
-        if (!item?.tag_name) continue;
-        const trans =
-          item.tag_translation && item.tag_translation !== item.tag_name
-            ? `${item.tag_name} (${item.tag_translation})`
-            : item.tag_name;
-        add({
-          id: item.tag_name,
-          name: trans,
-          usageCount: typeof item.cnt === 'number' ? item.cnt : undefined,
-        });
+      } catch {
+        // ignore parse failure
       }
     }
-  }
 
-  // If still sparse, extract real related tags & work tags from Pixiv search for this keyword
-  if (results.length < 6) {
-    const searchFallback = await fetchFromSite(
-      vault,
-      'pixiv',
-      `${origin}/ajax/search/novels/${encodeURIComponent(q)}?word=${encodeURIComponent(q)}&order=date_d&mode=all&p=1&s_mode=s_tag&lang=zh`,
-      { timeoutMs: 8000, headers: { Accept: 'application/json' } }
-    ).catch(() => null);
-    if (searchFallback && searchFallback.status === 200) {
-      const sp = mapPixivApiJson<{
-        novel?: { data?: Array<{ tags?: unknown[] }> };
-        relatedTags?: unknown[];
-        tagTranslation?: TagTranslationMap;
-      }>(searchFallback.text);
-      if (sp.ok && sp.body) {
-        const trans = sp.body.tagTranslation || {};
-        const candidates = [
-          ...(sp.body.relatedTags || []),
-          ...(sp.body.novel?.data || []).flatMap((w) => (Array.isArray(w?.tags) ? w.tags : [])),
-        ];
-        const lowQ = q.toLowerCase();
-        for (const raw of candidates) {
-          const name = extractPixivTagName(raw);
-          if (!name) continue;
-          const zh = trans[name]?.zh || trans[name]?.zh_tw;
-          const label = zh && zh !== name ? `${name} (${zh})` : name;
-          if (
-            name.toLowerCase().includes(lowQ) ||
-            label.toLowerCase().includes(lowQ)
-          ) {
-            add({ id: name, name: label });
+    if (ajaxTagsRes && ajaxTagsRes.status === 200) {
+      const parsed = mapPixivApiJson<
+        | Array<{ tag_name?: string; tag_translation?: string; cnt?: number }>
+        | {
+            tag?: string;
+            pixpedia?: { parentTag?: string };
+            breadcrumbs?: { successor?: Array<{ tag?: string; translation?: { zh?: string; zh_tw?: string } }> };
+            tagTranslation?: TagTranslationMap;
+          }
+      >(ajaxTagsRes.text);
+      if (parsed.ok && parsed.body) {
+        if (Array.isArray(parsed.body)) {
+          for (const item of parsed.body) {
+            if (!item?.tag_name) continue;
+            const trans =
+              item.tag_translation && item.tag_translation !== item.tag_name
+                ? `${item.tag_name} (${item.tag_translation})`
+                : item.tag_name;
+            addOrMerge({
+              id: item.tag_name,
+              name: trans,
+              usageCount: typeof item.cnt === 'number' ? item.cnt : undefined,
+            });
+          }
+        } else {
+          const transMap = parsed.body.tagTranslation || {};
+          const pushFromObj = (rawName?: string, explicitTrans?: string) => {
+            const name = rawName?.trim();
+            if (!name) return;
+            const zh = explicitTrans || transMap[name]?.zh || transMap[name]?.zh_tw;
+            addOrMerge({
+              id: name,
+              name: zh && zh !== name ? `${name} (${zh})` : name,
+            });
+          };
+          if (parsed.body.pixpedia?.parentTag) {
+            pushFromObj(parsed.body.pixpedia.parentTag);
+          }
+          for (const succ of parsed.body.breadcrumbs?.successor || []) {
+            if (succ?.tag) {
+              pushFromObj(succ.tag, succ.translation?.zh || succ.translation?.zh_tw);
+            }
+          }
+          for (const tKey of Object.keys(transMap)) {
+            if (matchesQuery(tKey) || matchesQuery(transMap[tKey]?.zh || '')) {
+              pushFromObj(tKey);
+            }
           }
         }
       }
     }
   }
 
-  const low = q.toLowerCase();
-  const cachedAll = await gatherLivePixivTags(vault);
-  for (const tag of cachedAll) {
-    if (
-      tag.name.toLowerCase().includes(low) ||
-      (tag.id || '').toLowerCase().includes(low)
-    ) {
-      add(tag);
+  // Pixiv cps.php omits censored/adult tags (like 早泄) or tags with <threshold candidates.
+  // Probe /ajax/search/novels & /ajax/search/artworks directly with s_mode=s_tag to surface real live counts + related tags.
+  if (results.length < 8) {
+    const searchProbes = variants.flatMap((v, idx) => {
+      const tasks: Array<{ variant: string; kind: 'novel' | 'illust'; url: string }> = [
+        {
+          variant: v,
+          kind: 'novel',
+          url: `${origin}/ajax/search/novels/${encodeURIComponent(v)}?word=${encodeURIComponent(v)}&order=date_d&mode=all&p=1&s_mode=s_tag&lang=zh`,
+        },
+      ];
+      if (idx === 0) {
+        tasks.push({
+          variant: v,
+          kind: 'illust',
+          url: `${origin}/ajax/search/artworks/${encodeURIComponent(v)}?word=${encodeURIComponent(v)}&order=date_d&mode=all&p=1&s_mode=s_tag&lang=zh`,
+        });
+      }
+      return tasks;
+    });
+
+    const probeResults = await Promise.all(
+      searchProbes.map(async (p) => {
+        const res = await fetchFromSite(vault, 'pixiv', p.url, {
+          timeoutMs: 8000,
+          headers: { Accept: 'application/json' },
+        }).catch(() => null);
+        return { ...p, res };
+      })
+    );
+
+    const exactVariantTotals = new Map<string, { count: number; trans?: string }>();
+    const coOccurringCounts = new Map<string, { count: number; trans?: string }>();
+
+    for (const probe of probeResults) {
+      if (!probe.res || probe.res.status !== 200) continue;
+      const sp = mapPixivApiJson<{
+        novel?: { data?: Array<{ tags?: unknown[] }>; total?: number };
+        illustManga?: { data?: Array<{ tags?: unknown[] }>; total?: number };
+        relatedTags?: unknown[];
+        tagTranslation?: TagTranslationMap;
+      }>(probe.res.text);
+      if (!sp.ok || !sp.body) continue;
+
+      const trans = sp.body.tagTranslation || {};
+      const bucket = probe.kind === 'illust' ? sp.body.illustManga : sp.body.novel;
+      const bucketTotal = typeof bucket?.total === 'number' ? bucket.total : 0;
+
+      if (bucketTotal > 0) {
+        const prev = exactVariantTotals.get(probe.variant) || { count: 0 };
+        const zh = trans[probe.variant]?.zh || trans[probe.variant]?.zh_tw;
+        exactVariantTotals.set(probe.variant, {
+          count: prev.count + bucketTotal,
+          trans: prev.trans || (zh && zh !== probe.variant ? zh : undefined),
+        });
+      }
+
+      const candidates = [
+        ...(sp.body.relatedTags || []),
+        ...(bucket?.data || []).flatMap((w) => (Array.isArray(w?.tags) ? w.tags : [])),
+      ];
+      for (const raw of candidates) {
+        const name = extractPixivTagName(raw);
+        if (!name || name === 'R-18' || name === 'R-18G') continue;
+        const zh = trans[name]?.zh || trans[name]?.zh_tw;
+        const label = zh && zh !== name ? `${name} (${zh})` : name;
+        if (matchesQuery(name) || matchesQuery(label)) {
+          addOrMerge({ id: name, name: label });
+        } else {
+          const entry = coOccurringCounts.get(name) || { count: 0, trans: zh && zh !== name ? zh : undefined };
+          entry.count += 1;
+          coOccurringCounts.set(name, entry);
+        }
+      }
+    }
+
+    for (const [variant, info] of exactVariantTotals.entries()) {
+      addOrMerge({
+        id: variant,
+        name: info.trans ? `${variant} (${info.trans})` : variant,
+        usageCount: info.count,
+      });
+    }
+
+    if (results.length < 6) {
+      const topCoOccur = Array.from(coOccurringCounts.entries())
+        .sort((a, b) => b[1].count - a[1].count)
+        .slice(0, 6);
+      for (const [name, info] of topCoOccur) {
+        addOrMerge({
+          id: name,
+          name: info.trans ? `${name} (${info.trans})` : name,
+        });
+      }
     }
   }
+
+  const cachedAll = await gatherLivePixivTags(vault);
+  for (const tag of cachedAll) {
+    if (matchesQuery(tag.name) || (tag.id && matchesQuery(tag.id))) {
+      addOrMerge(tag);
+    }
+  }
+
+  results.sort((a, b) => {
+    const aExact = normVariants.includes(normalizeForTagMatch(a.id || cleanTagId(a.name))) ? 1 : 0;
+    const bExact = normVariants.includes(normalizeForTagMatch(b.id || cleanTagId(b.name))) ? 1 : 0;
+    if (aExact !== bExact) return bExact - aExact;
+    return (b.usageCount || 0) - (a.usageCount || 0);
+  });
 
   return results.slice(0, 40);
 }
@@ -1199,9 +1311,12 @@ export async function getPixivTagsCatalog(
         merged.push(s);
       }
     }
-    const low = q.toLowerCase();
+    const qNorm = normalizeForTagMatch(q);
     for (const b of baseTags) {
-      if (b.name.toLowerCase().includes(low) || (b.id || '').toLowerCase().includes(low)) {
+      if (
+        normalizeForTagMatch(b.name).includes(qNorm) ||
+        (b.id && normalizeForTagMatch(b.id).includes(qNorm))
+      ) {
         const k = (b.id || b.name).toLowerCase();
         if (!seen.has(k)) {
           seen.add(k);
@@ -1301,7 +1416,7 @@ export interface PixivBrowseOptions {
   ageMode?: 'all' | 'safe' | 'r18';
   minWords?: number;
   page?: number;
-  searchMode?: 's_tag' | 's_tag_full' | 's_tc';
+  searchMode?: 'all' | 's_tag' | 's_tag_full' | 's_tc';
   lengthPreset?: string;
   tlt?: number;
   tgt?: number;
@@ -1604,17 +1719,6 @@ export async function browsePixiv(
             ? '原创 OR 同人 OR 小说'
             : '小説');
 
-      const termParts = [baseTerm];
-      if (opts.bookmarkThreshold && !baseTerm.includes(opts.bookmarkThreshold)) {
-        termParts.push(opts.bookmarkThreshold);
-      }
-      if (opts.originalFilter === 'original' && !baseTerm.includes('オリジナル')) {
-        termParts.push('オリジナル');
-      } else if (opts.originalFilter === 'fanfic' && !baseTerm.includes('二次創作')) {
-        termParts.push('-オリジナル');
-      }
-      const finalTerm = termParts.join(' ');
-
       const searchOrder =
         opts.sort === 'popular'
           ? 'popular_d'
@@ -1626,16 +1730,42 @@ export async function browsePixiv(
                 ? 'date'
                 : 'date_d';
 
-      const defaultSMode = cleanTag && !opts.q?.trim() ? 's_tag_full' : activeKeyword ? 's_tag' : 's_tc';
+      const defaultSMode: 'all' | 's_tag' | 's_tag_full' | 's_tc' =
+        cleanTag && !opts.q?.trim()
+          ? 's_tag'
+          : opts.q?.trim()
+            ? 'all'
+            : activeKeyword
+              ? 's_tag'
+              : 's_tc';
       const sMode = opts.searchMode || defaultSMode;
 
-      const buildSearchParams = (orderValue: string) => {
+      const hasBooleanOps = /\b(?:OR|AND)\b|\s-\S/i.test(baseTerm);
+      const variantsToQuery =
+        activeKeyword && !hasBooleanOps ? expandZhVariants(baseTerm).slice(0, 2) : [baseTerm];
+      const modesToQuery: Array<'s_tag' | 's_tag_full' | 's_tc'> =
+        sMode === 'all' ? ['s_tag', 's_tc'] : [sMode];
+
+      const buildFinalTerm = (termBase: string) => {
+        const termParts = [termBase];
+        if (opts.bookmarkThreshold && !termBase.includes(opts.bookmarkThreshold)) {
+          termParts.push(opts.bookmarkThreshold);
+        }
+        if (opts.originalFilter === 'original' && !termBase.includes('オリジナル')) {
+          termParts.push('オリジナル');
+        } else if (opts.originalFilter === 'fanfic' && !termBase.includes('二次創作')) {
+          termParts.push('-オリジナル');
+        }
+        return termParts.join(' ');
+      };
+
+      const buildSearchParams = (termValue: string, modeValue: string, orderValue: string) => {
         const params = new URLSearchParams({
-          word: finalTerm,
+          word: termValue,
           order: orderValue,
           mode: ageMode,
           p: String(page),
-          s_mode: sMode,
+          s_mode: modeValue,
           lang: 'zh',
         });
         if (workLang === 'zh-cn' && workType === 'novel') {
@@ -1657,42 +1787,62 @@ export async function browsePixiv(
         return params;
       };
 
-      const runSearch = async (orderValue: string) => {
-        const params = buildSearchParams(orderValue);
+      const executeBucket = async (
+        variantBase: string,
+        modeValue: 's_tag' | 's_tag_full' | 's_tc',
+        orderValue: string
+      ) => {
+        const finalTerm = buildFinalTerm(variantBase);
+        const params = buildSearchParams(finalTerm, modeValue, orderValue);
         const endpoint =
           workType === 'illust'
             ? `${origin}/ajax/search/artworks/${encodeURIComponent(finalTerm)}?${params.toString()}`
             : `${origin}/ajax/search/novels/${encodeURIComponent(finalTerm)}?${params.toString()}`;
         const res = await fetchFromSite(vault, 'pixiv', endpoint, {
           headers: { Accept: 'application/json' },
-        });
-        return {
-          status: res.status,
-          parsed: mapPixivApiJson<{
-            novel?: { data?: Array<Record<string, unknown>>; total?: number };
-            illustManga?: { data?: Array<Record<string, unknown>>; total?: number };
-            relatedTags?: unknown[];
-            tagTranslation?: TagTranslationMap;
-          }>(res.text),
-        };
+        }).catch(() => null);
+        if (!res) {
+          return { ok: false, message: '请求 Pixiv 超时或失败', body: null };
+        }
+        return mapPixivApiJson<{
+          novel?: { data?: Array<Record<string, unknown>>; total?: number };
+          illustManga?: { data?: Array<Record<string, unknown>>; total?: number };
+          relatedTags?: unknown[];
+          tagTranslation?: TagTranslationMap;
+        }>(res.text);
       };
 
-      let searchResult = await runSearch(searchOrder);
+      // Order tuples so tag results come before text-caption results, and primary query comes first
+      const queryTuples: Array<{ variant: string; mode: 's_tag' | 's_tag_full' | 's_tc' }> = [];
+      for (const m of modesToQuery) {
+        for (const v of variantsToQuery) {
+          queryTuples.push({ variant: v, mode: m });
+        }
+      }
+
+      const runAllBuckets = async (orderValue: string) =>
+        Promise.all(queryTuples.map((t) => executeBucket(t.variant, t.mode, orderValue)));
+
+      let bucketResults = await runAllBuckets(searchOrder);
       let usedPopularFallback = false;
 
       // Non-Premium Pixiv accounts get HTTP 400 / error on popular_* orders -> gracefully fall back to date_d + local favorite sort
-      if (
-        searchOrder.startsWith('popular') &&
-        (!searchResult.parsed.ok ||
-          !(workType === 'illust' ? searchResult.parsed.body?.illustManga : searchResult.parsed.body?.novel))
-      ) {
-        searchResult = await runSearch('date_d');
+      const primaryOk = bucketResults.some((r) => {
+        const b = workType === 'illust' ? r.body?.illustManga : r.body?.novel;
+        return r.ok && Boolean(b);
+      });
+      if (searchOrder.startsWith('popular') && !primaryOk) {
+        bucketResults = await runAllBuckets('date_d');
         usedPopularFallback = true;
       }
 
-      const parsed = searchResult.parsed;
-      const resultBucket = workType === 'illust' ? parsed.body?.illustManga : parsed.body?.novel;
-      if (!parsed.ok || !resultBucket) {
+      const validBuckets = bucketResults.filter((r) => {
+        const b = workType === 'illust' ? r.body?.illustManga : r.body?.novel;
+        return r.ok && Boolean(b);
+      });
+
+      if (validBuckets.length === 0) {
+        const firstErr = bucketResults.find((r) => r.message)?.message;
         return {
           source: 'pixiv',
           sourceName: workType === 'illust' ? PIXIV_ILLUST_SOURCE_NAME : PIXIV_SOURCE_NAME,
@@ -1701,48 +1851,89 @@ export async function browsePixiv(
           page,
           hasMore: false,
           boards: PIXIV_BOARDS,
-          error: parsed.message || '加载 Pixiv 检索列表失败',
+          error: firstErr || '加载 Pixiv 检索列表失败',
         };
       }
 
-      const rawList = Array.isArray(resultBucket.data) ? resultBucket.data : [];
-      const trans = parsed.body?.tagTranslation || {};
-
-      // When filtering by an exact clicked tag, verify the returned item's raw tags (or translated tag) actually match
-      const normalizeForTagCheck = (s: string) => s.normalize('NFKC').trim().toLowerCase();
-      const targetTagNorm = cleanTag ? normalizeForTagCheck(cleanTag) : '';
-      let filteredRawList = rawList;
+      const targetTagNorm = cleanTag ? normalizeForTagMatch(cleanTag) : '';
+      const mergedItemsMap = new Map<string, UnifiedBook>();
+      const relatedTagMap = new Map<string, BookTag>();
       let filteredOut = 0;
+      let nonEmptyBucketCount = 0;
+      let totalSum = 0;
+      let anyBucketHasMore = false;
+      const pageSize = 24;
 
-      if (cleanTag && !opts.q?.trim() && sMode === 's_tag_full') {
-        const verified = rawList.filter((raw) => {
-          const itemTags = (
-            Array.isArray(raw.tags)
-              ? raw.tags
-              : Array.isArray(raw.tag_a)
-                ? raw.tag_a
-                : []
-          )
-            .map(extractPixivTagName)
-            .filter(Boolean);
-          return itemTags.some((t) => {
-            if (normalizeForTagCheck(t) === targetTagNorm) return true;
-            const zh = trans[t]?.zh || trans[t]?.zh_tw;
-            return zh ? normalizeForTagCheck(zh) === targetTagNorm : false;
+      for (const parsed of validBuckets) {
+        const resultBucket = workType === 'illust' ? parsed.body?.illustManga : parsed.body?.novel;
+        if (!resultBucket) continue;
+
+        const rawList = Array.isArray(resultBucket.data) ? resultBucket.data : [];
+        const trans = parsed.body?.tagTranslation || {};
+        const bucketTotal = typeof resultBucket.total === 'number' ? resultBucket.total : rawList.length;
+
+        if (bucketTotal > 0 || rawList.length > 0) {
+          nonEmptyBucketCount += 1;
+          totalSum += bucketTotal;
+          if (typeof resultBucket.total === 'number' ? page * pageSize < resultBucket.total : rawList.length >= 20) {
+            anyBucketHasMore = true;
+          }
+        }
+
+        let filteredRawList = rawList;
+        if (cleanTag && !opts.q?.trim() && sMode === 's_tag_full') {
+          const verified = rawList.filter((raw) => {
+            const itemTags = (
+              Array.isArray(raw.tags)
+                ? raw.tags
+                : Array.isArray(raw.tag_a)
+                  ? raw.tag_a
+                  : []
+            )
+              .map(extractPixivTagName)
+              .filter(Boolean);
+            return itemTags.some((t) => {
+              if (normalizeForTagMatch(t) === targetTagNorm) return true;
+              const zh = trans[t]?.zh || trans[t]?.zh_tw;
+              return zh ? normalizeForTagMatch(zh) === targetTagNorm : false;
+            });
           });
-        });
-        if (verified.length > 0 || rawList.length > 0) {
-          filteredOut += rawList.length - verified.length;
-          filteredRawList = verified;
+          if (verified.length > 0 || rawList.length > 0) {
+            filteredOut += rawList.length - verified.length;
+            filteredRawList = verified;
+          }
+        }
+
+        for (const raw of filteredRawList) {
+          const mapped =
+            workType === 'illust' ? mapPixivIllustItem(raw, trans) : mapPixivNovelItem(raw, trans);
+          if (mapped.id && !mergedItemsMap.has(mapped.id)) {
+            mergedItemsMap.set(mapped.id, mapped);
+          }
+        }
+
+        for (const rt of Array.isArray(parsed.body?.relatedTags) ? parsed.body!.relatedTags! : []) {
+          const tName = extractPixivTagName(rt);
+          if (!tName || relatedTagMap.has(tName)) continue;
+          const zh = trans[tName]?.zh || trans[tName]?.zh_tw;
+          relatedTagMap.set(tName, {
+            id: tName,
+            name: zh && zh !== tName ? `${tName} (${zh})` : tName,
+          });
         }
       }
 
-      let items = filteredRawList.map((raw) =>
-        workType === 'illust' ? mapPixivIllustItem(raw, trans) : mapPixivNovelItem(raw, trans)
-      );
+      let items = Array.from(mergedItemsMap.values());
 
       if (usedPopularFallback) {
         items.sort((a, b) => (b.favoriteCount ?? 0) - (a.favoriteCount ?? 0));
+      } else if (nonEmptyBucketCount > 1 && opts.sort === 'oldest') {
+        items.sort((a, b) => (a.updatedAt || '').localeCompare(b.updatedAt || '') || Number(a.id) - Number(b.id));
+      } else if (nonEmptyBucketCount > 1 && (!opts.sort || opts.sort === 'latest')) {
+        // Keep exact tag matches ahead when sMode === 'all', otherwise sort newest first cleanly
+        if (sMode !== 'all') {
+          items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '') || Number(b.id) - Number(a.id));
+        }
       }
 
       if (ageMode === 'safe') {
@@ -1756,31 +1947,20 @@ export async function browsePixiv(
         filteredOut += before - items.length;
       }
 
-      const relatedTags: BookTag[] = (Array.isArray(parsed.body?.relatedTags) ? parsed.body!.relatedTags : [])
-        .map(extractPixivTagName)
-        .filter(Boolean)
-        .map((t) => {
-          const zh = trans[t]?.zh || trans[t]?.zh_tw;
-          return {
-            id: t,
-            name: zh && zh !== t ? `${t} (${zh})` : t,
-          };
-        });
-
-      const total = typeof resultBucket.total === 'number' ? resultBucket.total : undefined;
-      const pageSize = 24;
-      const totalPages = total ? Math.max(1, Math.ceil(total / pageSize)) : undefined;
+      const effectiveTotal = totalSum > 0 ? Math.max(items.length, totalSum) : items.length;
+      const totalPages = effectiveTotal ? Math.max(1, Math.ceil(effectiveTotal / pageSize)) : undefined;
 
       return {
         source: 'pixiv',
         sourceName: workType === 'illust' ? PIXIV_ILLUST_SOURCE_NAME : PIXIV_SOURCE_NAME,
         boardLabel: cleanTag ? `标签 · ${opts.tagName || cleanTag}` : opts.q ? `检索 · ${opts.q}` : boardLabel,
         items,
-        relatedTags,
+        relatedTags: Array.from(relatedTagMap.values()).slice(0, 24),
         page,
-        total,
+        total: effectiveTotal,
+        totalIsEstimate: nonEmptyBucketCount > 1,
         totalPages,
-        hasMore: total ? page * pageSize < total : rawList.length >= 20,
+        hasMore: anyBucketHasMore,
         filteredOutCount: filteredOut || undefined,
         appliedMinWords: opts.minWords,
         boards: PIXIV_BOARDS,
@@ -2366,48 +2546,91 @@ export async function searchPixiv(
   const ageMode = opts?.ageMode === 'r18' || opts?.ageMode === 'safe' ? opts.ageMode : 'all';
 
   try {
-    const params = new URLSearchParams({
-      word: query,
-      order: 'date_d',
-      mode: ageMode,
-      p: String(Math.max(1, page)),
-      s_mode: 's_tag',
-      lang: 'zh',
-    });
-    if (workLang === 'zh-cn') {
-      params.set('work_lang', 'zh-cn');
+    const trimmed = query.trim();
+    const hasOps = /\b(?:OR|AND)\b|\s-\S/i.test(trimmed);
+    const variants = hasOps ? [trimmed] : expandZhVariants(trimmed).slice(0, 2);
+    const tuples: Array<{ term: string; sMode: 's_tag' | 's_tc' }> = [];
+    for (const sMode of ['s_tag', 's_tc'] as const) {
+      for (const term of variants) {
+        tuples.push({ term, sMode });
+      }
     }
-    const res = await fetchFromSite(
-      vault,
-      'pixiv',
-      `${origin}/ajax/search/novels/${encodeURIComponent(query)}?${params.toString()}`,
-      { headers: { Accept: 'application/json' } }
+
+    const responses = await Promise.all(
+      tuples.map(async ({ term, sMode }) => {
+        const params = new URLSearchParams({
+          word: term,
+          order: 'date_d',
+          mode: ageMode,
+          p: String(Math.max(1, page)),
+          s_mode: sMode,
+          lang: 'zh',
+        });
+        if (workLang === 'zh-cn') {
+          params.set('work_lang', 'zh-cn');
+        }
+        const res = await fetchFromSite(
+          vault,
+          'pixiv',
+          `${origin}/ajax/search/novels/${encodeURIComponent(term)}?${params.toString()}`,
+          { headers: { Accept: 'application/json' } }
+        ).catch(() => null);
+        if (!res) return { ok: false, message: '请求 Pixiv 超时或失败', body: null };
+        return mapPixivApiJson<{
+          novel?: { data?: Array<Record<string, unknown>>; total?: number };
+          tagTranslation?: TagTranslationMap;
+        }>(res.text);
+      })
     );
 
-    const parsed = mapPixivApiJson<{
-      novel?: { data?: Array<Record<string, unknown>>; total?: number };
-      tagTranslation?: TagTranslationMap;
-    }>(res.text);
-
-    if (!parsed.ok || !parsed.body?.novel) {
+    const valid = responses.filter((r) => r.ok && r.body?.novel);
+    if (valid.length === 0) {
+      const firstMsg = responses.find((r) => r.message)?.message;
       return {
         source: 'pixiv',
         sourceName: PIXIV_SOURCE_NAME,
         items: [],
-        error: parsed.message || 'Pixiv 搜索请求失败',
+        error: firstMsg || 'Pixiv 搜索请求失败',
       };
     }
 
-    const trans = parsed.body.tagTranslation || {};
-    const items = (parsed.body.novel.data || []).map((raw) => mapPixivNovelItem(raw, trans));
-    const total = typeof parsed.body.novel.total === 'number' ? parsed.body.novel.total : undefined;
+    const merged = new Map<string, UnifiedBook>();
+    let nonEmptyBuckets = 0;
+    let totalSum = 0;
+    let anyHasMore = false;
+
+    for (const parsed of valid) {
+      const bucket = parsed.body!.novel!;
+      const trans = parsed.body!.tagTranslation || {};
+      const list = Array.isArray(bucket.data) ? bucket.data : [];
+      const bucketTotal = typeof bucket.total === 'number' ? bucket.total : list.length;
+
+      if (bucketTotal > 0 || list.length > 0) {
+        nonEmptyBuckets += 1;
+        totalSum += bucketTotal;
+        if (typeof bucket.total === 'number' ? page * 24 < bucket.total : list.length >= 20) {
+          anyHasMore = true;
+        }
+      }
+
+      for (const raw of list) {
+        const mapped = mapPixivNovelItem(raw, trans);
+        if (mapped.id && !merged.has(mapped.id)) {
+          merged.set(mapped.id, mapped);
+        }
+      }
+    }
+
+    const items = Array.from(merged.values());
+    const total = totalSum > 0 ? Math.max(items.length, totalSum) : items.length;
 
     return {
       source: 'pixiv',
       sourceName: PIXIV_SOURCE_NAME,
       items,
       total,
-      hasMore: total ? page * 24 < total : items.length >= 20,
+      totalIsEstimate: nonEmptyBuckets > 1,
+      hasMore: anyHasMore,
     };
   } catch (err) {
     return {

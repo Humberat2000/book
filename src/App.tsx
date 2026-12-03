@@ -209,14 +209,18 @@ export default function App() {
     setPendingAction(action);
   };
 
+  const cleanSearchLabel = (raw?: string): string =>
+    String(raw || '').replace(/\s*\([^)]*\)$/, '').trim();
+
   const handleSearchAllSites = (keyword: string) => {
+    const cleanKeyword = cleanSearchLabel(keyword) || keyword.trim();
     setReaderState(null);
     setSelectedBook(null);
     setSelectedIllustId(null);
     setSelectedSeries(null);
     setAuthorModal(null);
     setActiveTab('home');
-    setExternalSearchRequest({ query: keyword, nonce: Date.now() });
+    setExternalSearchRequest({ query: cleanKeyword, nonce: Date.now() });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -240,6 +244,7 @@ export default function App() {
             categoryName: action.label,
             tagId: undefined,
             tagName: undefined,
+            tagMatchMode: undefined,
             searchMode: undefined,
             status: 'all',
             originalOnly: false,
@@ -263,7 +268,9 @@ export default function App() {
             categoryName: undefined,
             tagId: action.id,
             tagName: action.label,
-            searchMode: targetSite === 'pixiv' ? 's_tag_full' : current.searchMode,
+            tagMatchMode: targetSite === 'alicesw' ? 'broad' : undefined,
+            searchMode: targetSite === 'pixiv' ? 's_tag' : current.searchMode,
+            minWords: targetSite === 'chromaso' && !action.id ? 0 : current.minWords,
             status: 'all',
             originalOnly: false,
             q: undefined,
@@ -285,10 +292,12 @@ export default function App() {
           categoryName: undefined,
           tagId: undefined,
           tagName: undefined,
-          searchMode: undefined,
+          tagMatchMode: undefined,
+          searchMode: targetSite === 'pixiv' ? 'all' : undefined,
+          minWords: targetSite === 'chromaso' ? 0 : current.minWords,
           status: 'all',
           originalOnly: false,
-          q: action.label,
+          q: cleanSearchLabel(action.label) || action.label,
           page: 1,
         },
       };

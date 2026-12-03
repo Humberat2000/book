@@ -116,6 +116,7 @@ export function SiteBrowser({
   const [redeemingPair, setRedeemingPair] = useState(false);
   const [pairNotice, setPairNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [pixivSearchDraft, setPixivSearchDraft] = useState(filterState.q || '');
+  const [siteSearchDraft, setSiteSearchDraft] = useState(filterState.q || '');
   const [tagSuggestions, setTagSuggestions] = useState<BookTag[]>([]);
   const [showTagSuggestions, setShowTagSuggestions] = useState(false);
   const [showPixivAdvanced, setShowPixivAdvanced] = useState(false);
@@ -307,6 +308,8 @@ export function SiteBrowser({
       setCustomMaxWords(filterState.tgt ? String(filterState.tgt) : '');
       setCustomScd(filterState.scd || '');
       setCustomEcd(filterState.ecd || '');
+    } else {
+      setSiteSearchDraft(filterState.q || '');
     }
   }, [site, filterState.q, filterState.tlt, filterState.tgt, filterState.scd, filterState.ecd]);
 
@@ -411,15 +414,21 @@ export function SiteBrowser({
       if (filterState.categoryId) params.set('categoryId', filterState.categoryId);
       if (filterState.tagId) params.set('tagId', filterState.tagId);
       if (filterState.tagName) params.set('tagName', filterState.tagName);
+      if (site === 'alicesw' && filterState.tagMatchMode) {
+        params.set('tagMatchMode', filterState.tagMatchMode);
+      }
       if (filterState.status && filterState.status !== 'all') params.set('status', filterState.status);
       if (filterState.originalOnly) params.set('original', 'true');
       if (filterState.sort) params.set('sort', filterState.sort);
       if (filterState.q) params.set('q', filterState.q);
       if (site === 'chromaso') {
+        if (filterState.searchScope) params.set('searchScope', filterState.searchScope);
+        const isKwOrFallback =
+          Boolean(filterState.q?.trim()) || (!filterState.tagId && Boolean(filterState.tagName));
         const effectiveMinWords =
           typeof filterState.minWords === 'number'
             ? filterState.minWords
-            : filterState.board === '18' || Boolean(filterState.tagId || filterState.tagName)
+            : !isKwOrFallback && (filterState.board === '18' || Boolean(filterState.tagId))
               ? 1000
               : 0;
         params.set('minWords', String(effectiveMinWords));
@@ -2453,10 +2462,12 @@ export function SiteBrowser({
       filterState.q
   );
 
+  const chromasoIsKwOrFallback =
+    Boolean(filterState.q?.trim()) || (!filterState.tagId && Boolean(filterState.tagName));
   const chromasoEffectiveMinWords =
     typeof filterState.minWords === 'number'
       ? filterState.minWords
-      : filterState.board === '18' || Boolean(filterState.tagId || filterState.tagName)
+      : !chromasoIsKwOrFallback && (filterState.board === '18' || Boolean(filterState.tagId))
         ? 1000
         : 0;
   const chromasoMinWordsOn = chromasoEffectiveMinWords >= 1000;
@@ -2565,7 +2576,7 @@ export function SiteBrowser({
 
               {showTagSuggestions && tagSuggestions.length > 0 && (
                 <div className="absolute right-0 left-0 z-30 mt-1 max-h-60 overflow-y-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1.5 shadow-lg">
-                  <p className="px-2 py-1 text-[11px] text-[var(--text-muted)]">标签联想推荐（点击精确匹配）：</p>
+                  <p className="px-2 py-1 text-[11px] text-[var(--text-muted)]">标签联想推荐（点击按标签检索）：</p>
                   {tagSuggestions.map((s) => (
                     <button
                       key={`${s.id || s.name}`}
@@ -2579,7 +2590,7 @@ export function SiteBrowser({
                           categoryName: undefined,
                           tagId: s.id || s.name,
                           tagName: s.name,
-                          searchMode: 's_tag_full',
+                          searchMode: 's_tag',
                           q: undefined,
                           page: 1,
                         });
@@ -2587,9 +2598,13 @@ export function SiteBrowser({
                       className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-ink)] hover:bg-[var(--bg-subtle)]"
                     >
                       <span>#{s.name}</span>
-                      {s.id && s.id !== s.name && (
-                        <span className="text-[11px] text-[var(--text-muted)]">{s.id}</span>
-                      )}
+                      <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
+                        {typeof s.usageCount === 'number' && s.usageCount > 0
+                          ? `${s.usageCount.toLocaleString()} 部`
+                          : s.id && s.id !== s.name
+                            ? s.id
+                            : ''}
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -2598,12 +2613,86 @@ export function SiteBrowser({
           </div>
         )}
 
+        {site === 'alicesw' && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const kw = siteSearchDraft.trim();
+              onUpdateFilter({
+                board: 'library',
+                q: kw || undefined,
+                categoryId: undefined,
+                categoryName: undefined,
+                tagId: undefined,
+                tagName: undefined,
+                tagMatchMode: undefined,
+                page: 1,
+              });
+            }}
+            className="flex w-full items-center gap-2 sm:w-80"
+          >
+            <div className="relative flex-1">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={siteSearchDraft}
+                onChange={(e) => setSiteSearchDraft(e.target.value)}
+                placeholder="搜爱丽丝书名、作者、标签（支持简繁）..."
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] py-1.5 pr-3 pl-8 text-xs text-[var(--text-ink)] focus:border-[var(--accent-primary)] focus:outline-none"
+              />
+            </div>
+            <button
+              type="submit"
+              className="cursor-pointer rounded-lg bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)] whitespace-nowrap shrink-0 dark:text-slate-950"
+            >
+              搜索
+            </button>
+          </form>
+        )}
+
         {site === 'chromaso' && (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const kw = siteSearchDraft.trim();
+                onUpdateFilter({
+                  q: kw || undefined,
+                  tagId: undefined,
+                  tagName: undefined,
+                  minWords: kw ? 0 : filterState.minWords,
+                  page: 1,
+                });
+              }}
+              className="flex flex-1 items-center gap-2 sm:w-72 sm:flex-initial"
+            >
+              <div className="relative flex-1">
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={siteSearchDraft}
+                  onChange={(e) => setSiteSearchDraft(e.target.value)}
+                  placeholder="搜 M系镜像关键词、标签（支持简繁）..."
+                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] py-1.5 pr-3 pl-8 text-xs text-[var(--text-ink)] focus:border-[var(--accent-primary)] focus:outline-none"
+                />
+              </div>
+              <button
+                type="submit"
+                className="cursor-pointer rounded-lg bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)] whitespace-nowrap shrink-0 dark:text-slate-950"
+              >
+                搜索
+              </button>
+            </form>
             <button
               type="button"
               onClick={() => setShowNewThreadForm((v) => !v)}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-white dark:text-slate-950"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-ink)] hover:border-[var(--accent-primary)] whitespace-nowrap shrink-0"
             >
               <PenTool className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{showNewThreadForm ? '收起发帖框' : '发表新主题'}</span>
@@ -2703,6 +2792,7 @@ export function SiteBrowser({
                       categoryName: filterState.categoryId === cat.id ? undefined : cat.name,
                       tagId: undefined,
                       tagName: undefined,
+                      tagMatchMode: undefined,
                       searchMode: undefined,
                       page: 1,
                     })
@@ -2784,7 +2874,10 @@ export function SiteBrowser({
                             categoryName: undefined,
                             tagId: isSelected ? undefined : tag.id,
                             tagName: isSelected ? undefined : tag.name,
-                            searchMode: isSelected ? undefined : 's_tag_full',
+                            tagMatchMode: !isSelected && site === 'alicesw' ? 'broad' : undefined,
+                            searchMode: !isSelected && site === 'pixiv' ? 's_tag' : undefined,
+                            minWords:
+                              site === 'chromaso' && !isSelected && !tag.id ? 0 : filterState.minWords,
                             q: undefined,
                             page: 1,
                           })
@@ -2876,14 +2969,80 @@ export function SiteBrowser({
                     </div>
                   </div>
 
-                  <p className="font-mono-num text-[11px] text-[var(--text-muted)]">
-                    当前匹配共 {tagCatalogTotal.toLocaleString()} 个标签（已展示 {tagCatalog.length} 个）
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-mono-num text-[11px] text-[var(--text-muted)]">
+                      当前匹配共 {tagCatalogTotal.toLocaleString()} 个标签（已展示 {tagCatalog.length} 个）
+                    </p>
+                    {tagSearchInput.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const kw = tagSearchInput.trim();
+                          setShowFullTags(false);
+                          onUpdateFilter({
+                            board:
+                              site === 'pixiv'
+                                ? 'discover'
+                                : site === 'alicesw'
+                                  ? 'library'
+                                  : filterState.board,
+                            q: kw,
+                            categoryId: undefined,
+                            categoryName: undefined,
+                            tagId: undefined,
+                            tagName: undefined,
+                            tagMatchMode: undefined,
+                            searchMode: site === 'pixiv' ? 'all' : undefined,
+                            minWords: site === 'chromaso' ? 0 : filterState.minWords,
+                            page: 1,
+                          });
+                        }}
+                        className="cursor-pointer font-medium text-[var(--accent-primary)] hover:underline"
+                      >
+                        按关键词「{tagSearchInput.trim()}」直接检索全站作品 →
+                      </button>
+                    )}
+                  </div>
 
                   {loadingTags && tagCatalog.length === 0 ? (
                     <p className="py-4 text-center text-[var(--text-muted)]">正在加载完整标签库...</p>
                   ) : tagCatalog.length === 0 ? (
-                    <p className="py-4 text-center text-[var(--text-muted)]">未找到匹配的标签</p>
+                    <div className="flex flex-col items-center gap-2 py-4 text-center">
+                      <p className="text-[var(--text-muted)]">
+                        {site === 'chromaso'
+                          ? `原站官方标签库（共 ${meta.totalTagCount} 个）暂未收录「${tagSearchInput.trim()}」`
+                          : '未找到匹配的官方标签'}
+                      </p>
+                      {tagSearchInput.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const kw = tagSearchInput.trim();
+                            setShowFullTags(false);
+                            onUpdateFilter({
+                              board:
+                                site === 'pixiv'
+                                  ? 'discover'
+                                  : site === 'alicesw'
+                                    ? 'library'
+                                    : filterState.board,
+                              q: kw,
+                              categoryId: undefined,
+                              categoryName: undefined,
+                              tagId: undefined,
+                              tagName: undefined,
+                              tagMatchMode: undefined,
+                              searchMode: site === 'pixiv' ? 'all' : undefined,
+                              minWords: site === 'chromaso' ? 0 : filterState.minWords,
+                              page: 1,
+                            });
+                          }}
+                          className="cursor-pointer rounded-md bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-medium text-white dark:text-slate-950"
+                        >
+                          直接按「{tagSearchInput.trim()}」全站检索相关帖子/作品 →
+                        </button>
+                      )}
+                    </div>
                   ) : (
                     <>
                       <div className="flex max-h-64 flex-wrap gap-1.5 overflow-y-auto pr-1">
@@ -2902,7 +3061,10 @@ export function SiteBrowser({
                                   categoryName: undefined,
                                   tagId: isSelected ? undefined : tag.id,
                                   tagName: isSelected ? undefined : tag.name,
-                                  searchMode: isSelected ? undefined : 's_tag_full',
+                                  tagMatchMode: !isSelected && site === 'alicesw' ? 'broad' : undefined,
+                                  searchMode: !isSelected && site === 'pixiv' ? 's_tag' : undefined,
+                                  minWords:
+                                    site === 'chromaso' && !isSelected && !tag.id ? 0 : filterState.minWords,
                                   q: undefined,
                                   page: 1,
                                 })
@@ -2977,35 +3139,93 @@ export function SiteBrowser({
                   />
                   <span>仅看原创</span>
                 </label>
+
+                {filterState.tagName && !filterState.q && (
+                  <div className="flex items-center gap-1">
+                    <span className="text-[var(--text-muted)]">标签范围：</span>
+                    {(
+                      [
+                        { id: 'broad', label: '含衍生组合标签' },
+                        {
+                          id: 'exact',
+                          label:
+                            typeof data?.tagExactTotal === 'number'
+                              ? `仅精确标签 (${data.tagExactTotal})`
+                              : '仅精确标签',
+                        },
+                      ] as const
+                    ).map((tm) => (
+                      <button
+                        key={tm.id}
+                        type="button"
+                        onClick={() => onUpdateFilter({ tagMatchMode: tm.id, page: 1 })}
+                        className={`cursor-pointer rounded px-2 py-0.5 whitespace-nowrap ${
+                          (filterState.tagMatchMode || 'broad') === tm.id
+                            ? 'bg-[var(--bg-subtle)] font-medium text-[var(--text-ink)]'
+                            : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
+                        }`}
+                      >
+                        {tm.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : site === 'chromaso' ? (
-              <div className="flex flex-wrap items-center gap-2.5">
-                <span className="text-[var(--text-muted)]">千字门槛：</span>
-                <div className="inline-flex items-center gap-0.5 rounded-lg bg-[var(--bg-subtle)] p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => onUpdateFilter({ minWords: 1000, page: 1 })}
-                    className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
-                      chromasoMinWordsOn
-                        ? 'bg-[var(--bg-elevated)] text-[var(--text-ink)] shadow-xs'
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
-                    }`}
-                  >
-                    仅看 ≥1000 字
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onUpdateFilter({ minWords: 0, page: 1 })}
-                    className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
-                      !chromasoMinWordsOn
-                        ? 'bg-[var(--bg-elevated)] text-[var(--text-ink)] shadow-xs'
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
-                    }`}
-                  >
-                    显示全部帖子
-                  </button>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                {filterState.q && filterState.board !== 'home' && (
+                  <div className="flex items-center gap-1">
+                    <span className="text-[var(--text-muted)]">检索范围：</span>
+                    {(
+                      [
+                        { id: 'all', label: '全站检索' },
+                        { id: 'board', label: '仅当前板块' },
+                      ] as const
+                    ).map((sc) => (
+                      <button
+                        key={sc.id}
+                        type="button"
+                        onClick={() => onUpdateFilter({ searchScope: sc.id, page: 1 })}
+                        className={`cursor-pointer rounded px-2 py-0.5 whitespace-nowrap ${
+                          (filterState.searchScope || 'all') === sc.id
+                            ? 'bg-[var(--bg-subtle)] font-medium text-[var(--text-ink)]'
+                            : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
+                        }`}
+                      >
+                        {sc.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="text-[var(--text-muted)]">千字门槛：</span>
+                  <div className="inline-flex items-center gap-0.5 rounded-lg bg-[var(--bg-subtle)] p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateFilter({ minWords: 1000, page: 1 })}
+                      className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                        chromasoMinWordsOn
+                          ? 'bg-[var(--bg-elevated)] text-[var(--text-ink)] shadow-xs'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
+                      }`}
+                    >
+                      仅看 ≥1000 字
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateFilter({ minWords: 0, page: 1 })}
+                      className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                        !chromasoMinWordsOn
+                          ? 'bg-[var(--bg-elevated)] text-[var(--text-ink)] shadow-xs'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
+                      }`}
+                    >
+                      显示全部帖子
+                    </button>
+                  </div>
+                  <span className="text-[var(--text-muted)]">按作者首页楼层累计字数判定</span>
                 </div>
-                <span className="text-[var(--text-muted)]">按作者首页楼层累计字数判定</span>
               </div>
             ) : (
               <div className="w-full space-y-2.5">
@@ -3079,6 +3299,7 @@ export function SiteBrowser({
                         <span className="text-[var(--text-muted)]">匹配方式：</span>
                         {(
                           [
+                            { id: 'all', label: '综合 (标签+标题简介)' },
                             { id: 's_tag', label: '标签部分一致' },
                             { id: 's_tag_full', label: '标签完全一致' },
                             { id: 's_tc', label: '标题与正文/简介' },
@@ -3089,7 +3310,7 @@ export function SiteBrowser({
                             type="button"
                             onClick={() => onUpdateFilter({ searchMode: m.id, page: 1 })}
                             className={`cursor-pointer rounded px-2 py-0.5 whitespace-nowrap ${
-                              (filterState.searchMode || 's_tag') === m.id
+                              (filterState.searchMode || (filterState.q ? 'all' : 's_tag')) === m.id
                                 ? 'bg-[var(--accent-primary)] font-medium text-white dark:text-slate-950'
                                 : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
                             }`}
@@ -3349,7 +3570,7 @@ export function SiteBrowser({
                   categoryName: undefined,
                   tagId: rt.id || rt.name,
                   tagName: rt.name,
-                  searchMode: 's_tag_full',
+                  searchMode: 's_tag',
                   q: undefined,
                   page: 1,
                 })
@@ -3402,6 +3623,8 @@ export function SiteBrowser({
                 categoryName: undefined,
                 tagId: undefined,
                 tagName: undefined,
+                tagMatchMode: undefined,
+                searchScope: undefined,
                 status: 'all',
                 originalOnly: false,
                 workLang: 'all',

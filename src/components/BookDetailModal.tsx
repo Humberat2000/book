@@ -598,7 +598,7 @@ export function BookDetailModal({
                   {chapters.length > 0 && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span>共 {chapters.length} 章/页</span>
+                      <span>共 {chapters.length} 章</span>
                     </>
                   )}
                   {activeBook.source === 'pixiv' && detail?.xRestrict ? (
@@ -656,7 +656,7 @@ export function BookDetailModal({
                 {detail?.authorOnlySupported && (
                   <p className="inline-flex items-center gap-1.5 text-xs text-[var(--accent-primary)]">
                     <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>进入沉浸阅读器后默认「只看作者」，自动剔除其他用户楼层评论</span>
+                    <span>已按正文章节与作者楼层智能分章，并自动过滤水楼、回复短评，附言并入章末</span>
                   </p>
                 )}
 

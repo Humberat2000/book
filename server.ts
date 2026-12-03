@@ -22,6 +22,7 @@ import {
   getChromasoAccountData,
   getChromasoAuthorProfile,
   getChromasoChapter,
+  getChromasoComments,
   getChromasoMeta,
   getChromasoTagsCatalog,
   getChromasoThreadDetail,
@@ -411,6 +412,9 @@ async function startServer() {
     const rawMinWords = req.query.minWords !== undefined ? parseInt(String(req.query.minWords), 10) : NaN;
     const minWords = !Number.isNaN(rawMinWords) && rawMinWords >= 0 ? rawMinWords : undefined;
 
+    const tagMatchMode = req.query.tagMatchMode === 'exact' ? 'exact' : 'broad';
+    const searchScope = req.query.searchScope === 'board' ? 'board' : 'all';
+
     if (site === 'alicesw') {
       res.json(
         await browseAlicesw(vault, {
@@ -419,6 +423,7 @@ async function startServer() {
           categoryId,
           tagId,
           tagName,
+          tagMatchMode,
           status,
           originalOnly,
           sort,
@@ -436,6 +441,7 @@ async function startServer() {
           tagName,
           sort,
           q,
+          searchScope,
           minWords,
         })
       );
@@ -443,11 +449,12 @@ async function startServer() {
     }
     const workType = req.query.workType === 'illust' ? 'illust' : 'novel';
     const searchMode =
-      req.query.searchMode === 's_tag_full' || req.query.searchMode === 's_tc'
+      req.query.searchMode === 'all' ||
+      req.query.searchMode === 's_tag_full' ||
+      req.query.searchMode === 's_tc' ||
+      req.query.searchMode === 's_tag'
         ? req.query.searchMode
-        : req.query.searchMode === 's_tag'
-          ? 's_tag'
-          : undefined;
+        : undefined;
     const lengthPreset = req.query.lengthPreset ? String(req.query.lengthPreset) : undefined;
     const rawTlt = req.query.tlt !== undefined ? parseInt(String(req.query.tlt), 10) : NaN;
     const rawTgt = req.query.tgt !== undefined ? parseInt(String(req.query.tgt), 10) : NaN;
@@ -659,13 +666,7 @@ async function startServer() {
         return;
       }
       if (site === 'chromaso') {
-        const detail = await getChromasoThreadDetail(vault, bookId, page);
-        res.json({
-          comments: detail.comments,
-          total: detail.comments.length,
-          page,
-          hasMore: page < (detail.totalPages || 1),
-        });
+        res.json(await getChromasoComments(vault, bookId, page));
         return;
       }
       const workType = req.query.workType === 'illust' ? 'illust' : 'novel';

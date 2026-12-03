@@ -35,6 +35,7 @@ export function TagActionPopover({
 
   const kindLabel =
     action.kind === 'author' ? '作者' : action.kind === 'category' ? '分类' : '标签';
+  const cleanSearchTerm = action.label.replace(/\s*\([^)]*\)$/, '').trim() || action.label;
 
   return (
     <div
@@ -111,7 +112,7 @@ export function TagActionPopover({
           <button
             type="button"
             onClick={() => {
-              onSearchAllSites(action.label);
+              onSearchAllSites(cleanSearchTerm);
               onClose();
             }}
             className="flex w-full cursor-pointer items-center gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-left transition-colors hover:border-[var(--accent-primary)]"
@@ -119,7 +120,7 @@ export function TagActionPopover({
             <Globe className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" aria-hidden="true" />
             <div>
               <p className="text-sm font-medium text-[var(--text-ink)]">
-                跨三站搜索“{action.label}”
+                跨三站搜索“{cleanSearchTerm}”
               </p>
               <p className="text-xs text-[var(--text-muted)]">
                 同时在爱丽丝书屋、M系镜像与 Pixiv 小说检索相关作品

@@ -28,6 +28,17 @@ function formatRelativeDate(raw?: string): string | null {
   return date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
 }
 
+function formatWorkLanguage(raw?: unknown): string | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const low = raw.trim().toLowerCase();
+  if (low === 'zh-cn' || low === 'zh') return '简体中文';
+  if (low === 'zh-tw') return '繁體中文';
+  if (low === 'ja') return '日本語';
+  if (low === 'en') return 'English';
+  if (low === 'ko') return '한국어';
+  return raw;
+}
+
 export function BookCard({
   book,
   inBookshelf,
@@ -40,6 +51,7 @@ export function BookCard({
 
   const words = formatWordCount(book.wordCount);
   const dateStr = formatRelativeDate(book.updatedAt);
+  const workLang = formatWorkLanguage(book.extraMeta?.language);
 
   return (
     <article className="group flex gap-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 transition-colors duration-150 hover:border-[var(--text-muted)]/50">
@@ -193,6 +205,12 @@ export function BookCard({
               <>
                 <span aria-hidden="true">·</span>
                 <span>AI</span>
+              </>
+            )}
+            {workLang && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{workLang}</span>
               </>
             )}
             {dateStr && (

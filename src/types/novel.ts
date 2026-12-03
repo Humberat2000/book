@@ -157,6 +157,7 @@ export interface SiteBrowseResponse {
   relatedTags?: BookTag[];
   page: number;
   total?: number;
+  tagExactTotal?: number;
   totalIsEstimate?: boolean;
   totalPages?: number;
   hasMore: boolean;
@@ -365,6 +366,8 @@ export interface SiteFilterState {
   categoryName?: string;
   tagId?: string;
   tagName?: string;
+  tagMatchMode?: 'broad' | 'exact';
+  searchScope?: 'all' | 'board';
   status?: 'all' | 'ongoing' | 'finished';
   originalOnly?: boolean;
   workLang?: 'all' | 'zh-cn';
@@ -375,7 +378,7 @@ export interface SiteFilterState {
   page: number;
   // Pixiv discover & search specific filters (strictly isolated to discover)
   workType?: 'novel' | 'illust';
-  searchMode?: 's_tag' | 's_tag_full' | 's_tc';
+  searchMode?: 'all' | 's_tag' | 's_tag_full' | 's_tc';
   lengthPreset?: 'all' | 'short' | 'medium' | 'long' | 'epic' | 'custom';
   tlt?: number;
   tgt?: number;

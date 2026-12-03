@@ -154,6 +154,7 @@ export interface SiteBrowseResponse {
   relatedTags?: BookTag[];
   page: number;
   total?: number;
+  tagExactTotal?: number;
   totalIsEstimate?: boolean;
   totalPages?: number;
   hasMore: boolean;
