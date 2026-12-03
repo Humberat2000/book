@@ -1,0 +1,6 @@
+{
+  "name": "墨韵三阁",
+  "description": "整合 Pixiv 小说（pixiv.net）、M系镜像（mirror.chromaso.net）与爱丽丝书屋（alicesw.com）的温润纸墨风三站合一原生小说阅读与社区聚合平台。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
