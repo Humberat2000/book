@@ -3,6 +3,7 @@ import {
   buildCookieHeader,
   getSiteOrigin,
   ingestSetCookies,
+  persistSiteSessionNow,
   type UserSessionVault,
 } from './sessionStore.ts';
 import type { SiteId } from './types.ts';
@@ -14,6 +15,7 @@ export interface UpstreamFetchOptions {
   maxRedirects?: number;
   timeoutMs?: number;
   followRedirects?: boolean;
+  skipAuthRefresh?: boolean;
 }
 
 export interface UpstreamFetchResult {
@@ -23,6 +25,124 @@ export interface UpstreamFetchResult {
   buffer: Buffer;
   text: string;
   isChallenge: boolean;
+}
+
+export function isAliceswJwtExpiringSoon(token?: string, leewayMs = 60_000): boolean {
+  if (!token || typeof token !== 'string') return false;
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+      exp?: number;
+    };
+    if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) return false;
+    return payload.exp * 1000 <= Date.now() + leewayMs;
+  } catch {
+    return false;
+  }
+}
+
+export function clearAliceswAuthState(vault: UserSessionVault): void {
+  vault.alicesw.bearerToken = undefined;
+  delete vault.alicesw.cookies['token'];
+  delete vault.alicesw.cookies['access_token'];
+  delete vault.alicesw.cookies['refresh_token'];
+  delete vault.alicesw.cookies['refreshToken'];
+  vault.alicesw.loggedInUser = null;
+}
+
+const inFlightAliceRefresh = new WeakMap<UserSessionVault, Promise<boolean>>();
+
+export async function refreshAliceswToken(vault: UserSessionVault): Promise<boolean> {
+  const existing = inFlightAliceRefresh.get(vault);
+  if (existing) return existing;
+
+  const task = (async (): Promise<boolean> => {
+    const refreshToken =
+      vault.alicesw.cookies['refresh_token'] || vault.alicesw.cookies['refreshToken'];
+    if (!refreshToken) return false;
+
+    const origin = getSiteOrigin(vault.alicesw.baseUrl);
+    const refreshCheck = validateUpstreamUrl(
+      `${origin}/api/v1/auth/refresh`,
+      'alicesw',
+      vault.alicesw.baseUrl
+    );
+    if (!refreshCheck.ok) return false;
+
+    const cookieHeader = buildCookieHeader(vault, 'alicesw');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
+      const res = await fetch(refreshCheck.url.toString(), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'User-Agent': vault.alicesw.userAgent,
+          Origin: origin,
+          Referer: `${origin}/`,
+          ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+        },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+
+      const getSetCookieFn = (res.headers as unknown as { getSetCookie?: () => string[] })
+        .getSetCookie;
+      const setCookies =
+        typeof getSetCookieFn === 'function' ? getSetCookieFn.call(res.headers) : [];
+      if (setCookies.length > 0) {
+        ingestSetCookies(vault, 'alicesw', setCookies);
+      } else {
+        const single = res.headers.get('set-cookie');
+        if (single) ingestSetCookies(vault, 'alicesw', [single]);
+      }
+
+      if (res.status === 401 || res.status === 403) {
+        clearAliceswAuthState(vault);
+        await persistSiteSessionNow('alicesw').catch(() => false);
+        return false;
+      }
+
+      if (!res.ok) return false;
+
+      const json = await res.json().catch(() => ({}));
+      const newToken =
+        json?.data?.tokens?.access_token ||
+        json?.data?.access_token ||
+        json?.data?.token ||
+        json?.access_token ||
+        json?.token;
+      const newRefresh =
+        json?.data?.tokens?.refresh_token ||
+        json?.data?.refresh_token ||
+        json?.refresh_token;
+
+      if (newToken) {
+        vault.alicesw.bearerToken = String(newToken);
+        vault.alicesw.cookies['token'] = String(newToken);
+        if (newRefresh) {
+          vault.alicesw.cookies['refresh_token'] = String(newRefresh);
+        }
+        const u = json?.data?.user?.nickname || json?.data?.user?.username;
+        if (u) vault.alicesw.loggedInUser = String(u);
+        await persistSiteSessionNow('alicesw').catch(() => false);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  })().finally(() => {
+    inFlightAliceRefresh.delete(vault);
+  });
+
+  inFlightAliceRefresh.set(vault, task);
+  return task;
 }
 
 export function isCloudflareChallenge(status: number, headers: Headers, bodyText: string): boolean {
@@ -70,6 +190,21 @@ export async function fetchFromSite(
   let currentUrl = targetUrlOrPath.startsWith('http://') || targetUrlOrPath.startsWith('https://')
     ? targetUrlOrPath
     : new URL(targetUrlOrPath, origin).toString();
+
+  const isAliceAuthPath =
+    site === 'alicesw' &&
+    /\/api\/v1\/auth\/(?:login|refresh|captcha)\b/.test(currentUrl);
+
+  // Proactively refresh alicesw JWT before sending request if expired/expiring and refresh_token exists
+  if (
+    site === 'alicesw' &&
+    !opts.skipAuthRefresh &&
+    !isAliceAuthPath &&
+    (state.cookies['refresh_token'] || state.cookies['refreshToken']) &&
+    (!state.bearerToken || isAliceswJwtExpiringSoon(state.bearerToken))
+  ) {
+    await refreshAliceswToken(vault);
+  }
 
   const maxRedirects = opts.maxRedirects ?? 5;
   const followRedirects = opts.followRedirects ?? true;
@@ -140,6 +275,23 @@ export async function fetchFromSite(
       }
       currentUrl = nextUrl;
       continue;
+    }
+
+    // Reactive 401 refresh + single retry for alicesw when refresh_token is available
+    if (
+      site === 'alicesw' &&
+      res.status === 401 &&
+      !opts.skipAuthRefresh &&
+      !isAliceAuthPath &&
+      (state.cookies['refresh_token'] || state.cookies['refreshToken'])
+    ) {
+      const refreshed = await refreshAliceswToken(vault);
+      if (refreshed) {
+        return fetchFromSite(vault, site, targetUrlOrPath, {
+          ...opts,
+          skipAuthRefresh: true,
+        });
+      }
     }
 
     const arrayBuf = await res.arrayBuffer();

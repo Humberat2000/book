@@ -1,6 +1,12 @@
 import * as cheerio from 'cheerio';
 import type { Request, Response } from 'express';
-import { isCloudflareChallenge } from './httpClient.ts';
+import { invalidateAliceswVerifyCache } from './adapters/alicesw.ts';
+import {
+  clearAliceswAuthState,
+  isAliceswJwtExpiringSoon,
+  isCloudflareChallenge,
+  refreshAliceswToken,
+} from './httpClient.ts';
 import { validateUpstreamUrl } from './security.ts';
 import {
   buildCookieHeader,
@@ -313,6 +319,15 @@ export async function handleReverseProxy(req: Request, res: Response): Promise<v
     forwardHeaders['Content-Type'] = contentType;
   }
 
+  if (
+    site === 'alicesw' &&
+    !/\/api\/v1\/auth\/(?:login|refresh|captcha)\b/.test(check.url.pathname) &&
+    (state.cookies['refresh_token'] || state.cookies['refreshToken']) &&
+    (!state.bearerToken || isAliceswJwtExpiringSoon(state.bearerToken))
+  ) {
+    await refreshAliceswToken(vault);
+  }
+
   const cookieHeader = buildCookieHeader(vault, site);
   if (cookieHeader) {
     forwardHeaders['Cookie'] = cookieHeader;
@@ -434,12 +449,18 @@ export async function handleReverseProxy(req: Request, res: Response): Promise<v
           }
           const u = json?.data?.user?.nickname || json?.data?.user?.username;
           if (u) vault.alicesw.loggedInUser = String(u);
+          invalidateAliceswVerifyCache(vault);
           schedulePersistSiteSession('alicesw');
         } else if (check.url.pathname.includes('/auth/logout') && upstreamRes.ok) {
-          vault.alicesw.bearerToken = undefined;
-          delete vault.alicesw.cookies['token'];
-          delete vault.alicesw.cookies['refresh_token'];
-          vault.alicesw.loggedInUser = null;
+          clearAliceswAuthState(vault);
+          invalidateAliceswVerifyCache(vault);
+          schedulePersistSiteSession('alicesw');
+        } else if (
+          (check.url.pathname.includes('/auth/refresh') || check.url.pathname.includes('/users/me')) &&
+          (upstreamRes.status === 401 || upstreamRes.status === 403)
+        ) {
+          clearAliceswAuthState(vault);
+          invalidateAliceswVerifyCache(vault);
           schedulePersistSiteSession('alicesw');
         }
       } catch {
@@ -700,6 +721,7 @@ export async function loginToUpstreamSite(
       const displayUser =
         data?.data?.user?.nickname || data?.data?.user?.username || username.trim();
       vault.alicesw.loggedInUser = displayUser;
+      invalidateAliceswVerifyCache(vault);
       await persistSiteSessionNow('alicesw');
       return {
         ok: true,

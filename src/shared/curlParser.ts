@@ -2,6 +2,7 @@ export interface ParsedCurlInput {
   isCurl: boolean;
   cookie?: string;
   userAgent?: string;
+  bearerToken?: string;
   url?: string;
 }
 
@@ -26,6 +27,7 @@ export function extractFromCurlCommand(raw: string): ParsedCurlInput {
 
   let cookie: string | undefined;
   let userAgent: string | undefined;
+  let bearerToken: string | undefined;
   let url: string | undefined;
 
   const urlMatch = normalized.match(/^curl\s+(?:-[a-zA-Z]+\s+)*(?:'(https?:\/\/[^']+)'|"(https?:\/\/[^"]+)"|(https?:\/\/\S+))/i);
@@ -46,6 +48,8 @@ export function extractFromCurlCommand(raw: string): ParsedCurlInput {
       cookie = value;
     } else if (name === 'user-agent' && value) {
       userAgent = value;
+    } else if (name === 'authorization' && /^bearer\s+/i.test(value)) {
+      bearerToken = value.replace(/^bearer\s+/i, '').trim() || undefined;
     }
   }
 
@@ -63,6 +67,7 @@ export function extractFromCurlCommand(raw: string): ParsedCurlInput {
     isCurl: true,
     cookie,
     userAgent,
+    bearerToken,
     url,
   };
 }

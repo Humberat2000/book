@@ -15,8 +15,10 @@ import {
   getAliceswMyAuthorBooks,
   getAliceswRankings,
   getAliceswTagsCatalog,
+  invalidateAliceswVerifyCache,
   resolveAliceInternalId,
   searchAlicesw,
+  verifyAliceswSession,
 } from './src/server/adapters/alicesw.ts';
 import {
   browseChromaso,
@@ -174,6 +176,14 @@ async function startServer() {
 
   app.get('/api/sites/status', async (req, res) => {
     const { vault } = getOrCreateSession(req, res);
+    if (
+      vault.alicesw.loggedInUser ||
+      vault.alicesw.bearerToken ||
+      vault.alicesw.cookies['token'] ||
+      vault.alicesw.cookies['refresh_token']
+    ) {
+      await verifyAliceswSession(vault).catch(() => null);
+    }
     const cloud = await getCloudSyncStatus();
     res.json({ sites: getSiteStatuses(vault), cloud });
   });
@@ -185,6 +195,14 @@ async function startServer() {
     }
     await ensureOwnerVaultHydrated(true);
     const { vault } = getOrCreateSession(req, res);
+    if (
+      vault.alicesw.loggedInUser ||
+      vault.alicesw.bearerToken ||
+      vault.alicesw.cookies['token'] ||
+      vault.alicesw.cookies['refresh_token']
+    ) {
+      await verifyAliceswSession(vault, { force: true }).catch(() => null);
+    }
     const cloud = await getCloudSyncStatus();
     res.json({
       ok: true,
@@ -270,6 +288,18 @@ async function startServer() {
     if (site === 'pixiv' && !clearCookies && vault.pixiv.cookies.PHPSESSID) {
       const check = await verifyPixivSession(vault);
       verification = { ok: check.ok, message: check.message };
+    } else if (site === 'alicesw') {
+      invalidateAliceswVerifyCache(vault);
+      if (
+        !clearCookies &&
+        (vault.alicesw.bearerToken ||
+          vault.alicesw.cookies['token'] ||
+          vault.alicesw.cookies['refresh_token'] ||
+          vault.alicesw.loggedInUser)
+      ) {
+        const check = await verifyAliceswSession(vault, { force: true });
+        verification = { ok: check.ok, message: check.message };
+      }
     }
 
     await persistSiteSessionNow(site);
@@ -359,6 +389,27 @@ async function startServer() {
         return;
       }
       if (upRes.status >= 200 && upRes.status < 400) {
+        if (site === 'alicesw') {
+          const hasAliceAuth = Boolean(
+            vault.alicesw.loggedInUser ||
+              vault.alicesw.bearerToken ||
+              vault.alicesw.cookies['token'] ||
+              vault.alicesw.cookies['refresh_token']
+          );
+          if (hasAliceAuth) {
+            const authCheck = await verifyAliceswSession(vault, { force: true });
+            res.json({
+              ok: authCheck.ok,
+              status: authCheck.ok ? 200 : 401,
+              challengeRequired: Boolean(authCheck.challengeRequired),
+              message: authCheck.ok
+                ? `连通并验证登录成功（${authCheck.loggedInUser}），当前可正常读写云端书架。`
+                : `站点可连通，但${authCheck.message}`,
+              sites: getSiteStatuses(vault),
+            });
+            return;
+          }
+        }
         res.json({
           ok: true,
           status: upRes.status,

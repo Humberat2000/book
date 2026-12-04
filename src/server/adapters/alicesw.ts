@@ -1,7 +1,15 @@
 import * as cheerio from 'cheerio';
-import { fetchFromSite } from '../httpClient.ts';
+import {
+  clearAliceswAuthState,
+  fetchFromSite,
+  isAliceswJwtExpiringSoon,
+} from '../httpClient.ts';
 import { sanitizeHtmlContent } from '../security.ts';
-import { getSiteOrigin, type UserSessionVault } from '../sessionStore.ts';
+import {
+  getSiteOrigin,
+  persistSiteSessionNow,
+  type UserSessionVault,
+} from '../sessionStore.ts';
 import type {
   AccountLikeItem,
   AuthorProfileResponse,
@@ -986,6 +994,146 @@ export async function getAliceswMyAuthorBooks(vault: UserSessionVault): Promise<
   };
 }
 
+export interface AliceswSessionVerification {
+  ok: boolean;
+  requiresLogin: boolean;
+  challengeRequired?: boolean;
+  loggedInUser: string | null;
+  message: string;
+}
+
+const aliceVerifyCache = new WeakMap<
+  UserSessionVault,
+  { checkedAt: number; result: AliceswSessionVerification }
+>();
+const aliceVerifyInFlight = new WeakMap<UserSessionVault, Promise<AliceswSessionVerification>>();
+const ALICE_VERIFY_TTL_MS = 45 * 1000;
+
+export function invalidateAliceswVerifyCache(vault: UserSessionVault): void {
+  aliceVerifyCache.delete(vault);
+}
+
+export async function verifyAliceswSession(
+  vault: UserSessionVault,
+  opts?: { force?: boolean }
+): Promise<AliceswSessionVerification> {
+  const hasTokenOrCookie = Boolean(
+    vault.alicesw.bearerToken ||
+      vault.alicesw.cookies['token'] ||
+      vault.alicesw.cookies['access_token'] ||
+      vault.alicesw.cookies['refresh_token'] ||
+      vault.alicesw.cookies['refreshToken'] ||
+      Object.keys(vault.alicesw.cookies).length > 0
+  );
+
+  if (!hasTokenOrCookie) {
+    if (vault.alicesw.loggedInUser !== null) {
+      clearAliceswAuthState(vault);
+      await persistSiteSessionNow('alicesw').catch(() => false);
+    }
+    const res: AliceswSessionVerification = {
+      ok: false,
+      requiresLogin: true,
+      loggedInUser: null,
+      message: '尚未登录爱丽丝书屋账号',
+    };
+    aliceVerifyCache.set(vault, { checkedAt: Date.now(), result: res });
+    return res;
+  }
+
+  const jwtExpiringSoon = isAliceswJwtExpiringSoon(
+    vault.alicesw.bearerToken || vault.alicesw.cookies['token']
+  );
+
+  if (!opts?.force && !jwtExpiringSoon) {
+    const cached = aliceVerifyCache.get(vault);
+    if (
+      cached &&
+      Date.now() - cached.checkedAt < ALICE_VERIFY_TTL_MS &&
+      cached.result.loggedInUser === vault.alicesw.loggedInUser
+    ) {
+      return cached.result;
+    }
+  }
+
+  const existing = aliceVerifyInFlight.get(vault);
+  if (existing) return existing;
+
+  const task = (async (): Promise<AliceswSessionVerification> => {
+    try {
+      const meRes = await fetchFromSite(vault, 'alicesw', '/api/v1/users/me', {
+        timeoutMs: 10000,
+      });
+
+      if (meRes.isChallenge) {
+        return {
+          ok: false,
+          requiresLogin: false,
+          challengeRequired: true,
+          loggedInUser: vault.alicesw.loggedInUser,
+          message: '爱丽丝书屋当前触发人机验证，请稍后重试或切换线路。',
+        };
+      }
+
+      if (meRes.status === 200) {
+        try {
+          const mj = JSON.parse(meRes.text || '{}');
+          const name = mj?.data?.nickname || mj?.data?.username;
+          if (name) {
+            const changed = vault.alicesw.loggedInUser !== String(name);
+            vault.alicesw.loggedInUser = String(name);
+            if (changed) {
+              await persistSiteSessionNow('alicesw').catch(() => false);
+            }
+            const okRes: AliceswSessionVerification = {
+              ok: true,
+              requiresLogin: false,
+              loggedInUser: vault.alicesw.loggedInUser,
+              message: `爱丽丝书屋登录有效（${vault.alicesw.loggedInUser}）`,
+            };
+            aliceVerifyCache.set(vault, { checkedAt: Date.now(), result: okRes });
+            return okRes;
+          }
+        } catch {
+          // fall through
+        }
+      }
+
+      if (meRes.status === 401 || meRes.status === 403) {
+        clearAliceswAuthState(vault);
+        await persistSiteSessionNow('alicesw').catch(() => false);
+        const failRes: AliceswSessionVerification = {
+          ok: false,
+          requiresLogin: true,
+          loggedInUser: null,
+          message: '爱丽丝书屋登录凭证已过期，请重新登录。',
+        };
+        aliceVerifyCache.set(vault, { checkedAt: Date.now(), result: failRes });
+        return failRes;
+      }
+
+      return {
+        ok: Boolean(vault.alicesw.loggedInUser),
+        requiresLogin: !vault.alicesw.loggedInUser,
+        loggedInUser: vault.alicesw.loggedInUser,
+        message: `爱丽丝书屋返回 HTTP ${meRes.status}`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        requiresLogin: false,
+        loggedInUser: vault.alicesw.loggedInUser,
+        message: err instanceof Error ? err.message : '校验爱丽丝书屋登录状态失败',
+      };
+    }
+  })().finally(() => {
+    aliceVerifyInFlight.delete(vault);
+  });
+
+  aliceVerifyInFlight.set(vault, task);
+  return task;
+}
+
 export async function getAliceswAccountData(vault: UserSessionVault): Promise<{
   loggedIn: boolean;
   collections: UnifiedBook[];
@@ -997,6 +1145,10 @@ export async function getAliceswAccountData(vault: UserSessionVault): Promise<{
 
   const hasAuth = Boolean(vault.alicesw.bearerToken || Object.keys(vault.alicesw.cookies).length > 0);
   if (!hasAuth) {
+    if (vault.alicesw.loggedInUser !== null) {
+      clearAliceswAuthState(vault);
+      void persistSiteSessionNow('alicesw').catch(() => false);
+    }
     return {
       loggedIn: false,
       collections: [],
@@ -1015,19 +1167,25 @@ export async function getAliceswAccountData(vault: UserSessionVault): Promise<{
     try {
       const mj = JSON.parse(meRes.text);
       if (mj?.data?.nickname || mj?.data?.username) {
-        vault.alicesw.loggedInUser = mj.data.nickname || mj.data.username;
+        vault.alicesw.loggedInUser = String(mj.data.nickname || mj.data.username);
       }
     } catch {
       // ignore
     }
   }
 
-  if (shelfRes && (shelfRes.status === 401 || shelfRes.status === 403)) {
+  if (
+    (meRes && (meRes.status === 401 || meRes.status === 403)) ||
+    (shelfRes && (shelfRes.status === 401 || shelfRes.status === 403))
+  ) {
+    clearAliceswAuthState(vault);
+    invalidateAliceswVerifyCache(vault);
+    await persistSiteSessionNow('alicesw').catch(() => false);
     return {
       loggedIn: false,
       collections: [],
       likes: [],
-      note: '爱丽丝书屋凭证已过期，请重新登录',
+      note: '爱丽丝书屋登录凭证已过期，请重新登录',
     };
   }
 

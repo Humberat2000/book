@@ -255,6 +255,7 @@ export function updateSiteConfig(
 
   let effectiveCookie = opts.rawCookie;
   let effectiveUa = opts.userAgent;
+  let effectiveBearer = opts.bearerToken;
   let extractedFromCurl = false;
 
   const candidateCurl = opts.curlCommand?.trim() || opts.rawCookie?.trim() || '';
@@ -264,11 +265,16 @@ export function updateSiteConfig(
       extractedFromCurl = true;
       if (parsedCurl.cookie) {
         effectiveCookie = parsedCurl.cookie;
+      } else if (parsedCurl.bearerToken) {
+        effectiveCookie = undefined;
       } else if (!opts.rawCookie?.trim() || opts.rawCookie.trim().toLowerCase().startsWith('curl')) {
         return {
           ok: false,
-          error: '已识别为 cURL 命令，但其中未包含 Cookie 请求头（请确认使用“复制为 cURL (bash)”或“复制为 cURL (cmd)”）。',
+          error: '已识别为 cURL 命令，但其中未包含 Cookie 或 Authorization 请求头（请确认使用“复制为 cURL (bash)”或“复制为 cURL (cmd)”）。',
         };
+      }
+      if (!effectiveBearer?.trim() && parsedCurl.bearerToken) {
+        effectiveBearer = parsedCurl.bearerToken;
       }
       if (!effectiveUa?.trim() && parsedCurl.userAgent) {
         effectiveUa = parsedCurl.userAgent;
@@ -306,8 +312,11 @@ export function updateSiteConfig(
     }
     const parsed = parseCookieString(trimmedCookie);
     Object.assign(state.cookies, parsed);
-    if (site === 'alicesw' && parsed['token'] && !state.bearerToken) {
-      state.bearerToken = parsed['token'];
+    if (site === 'alicesw') {
+      const nextToken = parsed['token'] || parsed['access_token'];
+      if (nextToken) {
+        state.bearerToken = nextToken;
+      }
     }
     if (site === 'pixiv' && parsed['PHPSESSID']) {
       state.pixivCsrfToken = undefined;
@@ -315,8 +324,11 @@ export function updateSiteConfig(
     }
   }
 
-  if (typeof opts.bearerToken === 'string') {
-    state.bearerToken = opts.bearerToken.trim() || undefined;
+  if (typeof effectiveBearer === 'string') {
+    state.bearerToken = effectiveBearer.trim() || undefined;
+    if (site === 'alicesw' && state.bearerToken) {
+      state.cookies['token'] = state.bearerToken;
+    }
   }
 
   if (typeof effectiveUa === 'string' && effectiveUa.trim()) {
